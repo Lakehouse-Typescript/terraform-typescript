@@ -1,0 +1,99 @@
+{
+  "name": "terraform-typescript",
+  "version": "0.1.0",
+  "description": "A TypeScript implementation of Terraform's configuration and infrastructure workflow.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/terraform-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/terraform-typescript#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/terraform-typescript/issues"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.19"
+  },
+  "bin": {
+    "terraform-ts": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./hcl": {
+      "types": "./dist/hcl/index.d.ts",
+      "default": "./dist/hcl/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "scripts/patch-ssh2-host-certificates.mjs",
+    "proto",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE-HCL",
+    "LICENSE-CTY",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/patch-ssh2-host-certificates.mjs",
+    "prepack": "npm run build",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "test:coverage": "npm run build && node scripts/test-coverage.mjs",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\""
+  },
+  "devDependencies": {
+    "@types/ali-oss": ">=6.23.5",
+    "@types/node": "^22.15.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/pg": ">=8.23.1",
+    "@types/proxy-from-env": ">=1.0.4",
+    "@types/ssh2": "^1.15.6",
+    "@types/sshpk": ">=1.10.3",
+    "@types/tablestore": ">=5.1.3",
+    "@types/yauzl": "^3.4.0",
+    "c8": ">=12.0.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@alicloud/credentials": ">=2.4.8",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
+    "@google-cloud/storage": "^9.0.0",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
+    "@kubernetes/client-node": ">=2.0.3",
+    "@msgpack/msgpack": "^3.1.3",
+    "ali-oss": ">=6.23.0",
+    "bcryptjs": "^3.0.3",
+    "cos-nodejs-sdk-v5": ">=3.0.0",
+    "google-auth-library": "^11.4.0",
+    "google-proto-files": "^6.2.0",
+    "https-proxy-agent": ">=9.1.0",
+    "iconv-lite": "^0.7.3",
+    "ignore": "^7.0.18",
+    "node-forge": "^1.4.5",
+    "oci-common": ">=2.150.0",
+    "oci-objectstorage": ">=2.150.0",
+    "openpgp": "^6.3.3",
+    "pg": ">=8.23.1",
+    "proxy-from-env": ">=2.1.0",
+    "ssh2": "npm:@electerm/ssh2@1.25.1",
+    "sshpk": ">=1.18.0",
+    "tablestore": ">=5.6.6",
+    "tar": "^8.1.8",
+    "tencentcloud-sdk-nodejs-sts": ">=4.1.100",
+    "tencentcloud-sdk-nodejs-tag": ">=4.1.244",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
+  }
+}
