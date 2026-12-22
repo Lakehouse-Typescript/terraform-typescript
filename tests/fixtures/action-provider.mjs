@@ -4,6 +4,7 @@ import * as protoLoader from '@grpc/proto-loader';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { decode } from '@msgpack/msgpack';
+import forge from 'node-forge';
 
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
 const definition = protoLoader.loadSync(proto, { keepCase: true });
@@ -57,7 +58,30 @@ server.addService(service, {
   StopProvider: (_call, done) => done(null, {}),
 });
 
-server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, port) => {
+let credentials = grpc.ServerCredentials.createInsecure();
+let certificate = '';
+if (process.env.PLUGIN_CLIENT_CERT) {
+  const keys = forge.pki.rsa.generateKeyPair(2048);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date(Date.now() - 60_000);
+  cert.validity.notAfter = new Date(Date.now() + 3_600_000);
+  cert.setSubject([{ name: 'commonName', value: 'localhost' }]);
+  cert.setIssuer(cert.subject.attributes);
+  cert.setExtensions([{ name: 'basicConstraints', cA: true },
+    { name: 'keyUsage', digitalSignature: true, keyEncipherment: true, keyCertSign: true },
+    { name: 'extKeyUsage', serverAuth: true, clientAuth: true },
+    { name: 'subjectAltName', altNames: [{ type: 2, value: 'localhost' }] }]);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  credentials = grpc.ServerCredentials.createSsl(Buffer.from(process.env.PLUGIN_CLIENT_CERT), [{
+    private_key: Buffer.from(forge.pki.privateKeyToPem(keys.privateKey)),
+    cert_chain: Buffer.from(forge.pki.certificateToPem(cert)),
+  }], true);
+  certificate = Buffer.from(forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes(), 'binary')
+    .toString('base64').replace(/=+$/, '');
+}
+server.bindAsync('127.0.0.1:0', credentials, (error, port) => {
   if (error) throw error;
-  process.stdout.write(`1|6|tcp|127.0.0.1:${port}|grpc\n`);
+  process.stdout.write(`1|6|tcp|127.0.0.1:${port}|grpc${certificate ? `|${certificate}` : ''}\n`);
 });

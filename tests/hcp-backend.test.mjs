@@ -180,7 +180,7 @@ function cliFixture(t, configuration) {
 }
 
 test('runs init, plan, apply, state and output against a local HCP workspace', (t) => {
-  const { run, read, save } = cliFixture(t, `
+  const { directory, run, read, save } = cliFixture(t, `
 terraform {
   cloud {
     hostname = "example.test"
@@ -209,6 +209,18 @@ output "message" { value = terraform_data.example.output }
   save(data);
   assert.match(run(['plan']).stdout, /Running HCP Terraform plan/);
   assert.equal(run(['output', '-raw', 'message']).stdout, 'hello');
+  run(['plan', '-out=remote-plan']);
+  const remotePlanPath = join(directory, 'remote-plan');
+  assert.match(run(['show', 'remote-plan']).stdout, /terraform_data\.example/);
+  assert.match(run(['show', '-json', 'remote-plan']).stdout, /resource_changes/);
+  const bookmark = JSON.parse(readFileSync(remotePlanPath, 'utf8'));
+  writeFileSync(remotePlanPath, JSON.stringify({ ...bookmark, hostname: 'other.example.test' }));
+  assert.match(run(['apply', 'remote-plan'], 1).stderr, /different hostname/);
+  assert.match(run(['show', 'remote-plan'], 1).stderr, /different hostname/);
+  writeFileSync(remotePlanPath, JSON.stringify(bookmark));
+  assert.match(run(['apply', '-refresh-only', 'remote-plan'], 1).stderr, /different planning mode/);
+  assert.match(run(['apply', '-destroy', 'remote-plan'], 1).stderr, /different planning mode/);
+  run(['apply', '-auto-approve', 'remote-plan']);
 });
 
 test('creates, lists, selects and deletes tagged workspaces', (t) => {
