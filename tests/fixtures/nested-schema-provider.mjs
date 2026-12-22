@@ -1,14 +1,10 @@
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import forge from 'node-forge';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
-const include = dirname(require('google-proto-files').getProtoPath('protobuf'));
-const definition = protoLoader.loadSync(proto, { keepCase: true, includeDirs: [include] });
+const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition).tfplugin6.Provider.service;
 const attribute = (name, flags) => ({ name, type: Buffer.from('"string"'), ...flags });
 const nested = (type_name, nesting, block) => ({ type_name, nesting, block });
@@ -24,7 +20,15 @@ server.addService(service, {
     } } },
   }),
   GetResourceIdentitySchemas: (_call, done) => done(null, {}),
-  ValidateProviderConfig: (_call, done) => done(null, {}),
+  ValidateProviderConfig: (_call, done) => {
+    if (process.env.TF_NESTED_PROVIDER_CONFIG_ERROR === '1') {
+      done(new Error('Fixture provider configuration failure.'));
+      return;
+    }
+    done(null, process.env.TF_NESTED_PROVIDER_CONFIG_WARNING === '1'
+      ? { diagnostics: [{ severity: 'WARNING', summary: 'Fixture provider configuration warning.' }] }
+      : {});
+  },
   ConfigureProvider: (_call, done) => done(null, {}),
   ValidateResourceConfig: (_call, done) => done(null, {}),
   UpgradeResourceState: (call, done) => done(null, { upgraded_state: { json: call.request.raw_state.json } }),

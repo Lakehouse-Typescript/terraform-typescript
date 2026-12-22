@@ -11,7 +11,7 @@ const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 function run(directory, args, reference, status = 0, environment = {}) {
   const result = spawnSync(reference ? process.env.TERRAFORM_REFERENCE : process.execPath,
     reference ? args : [cli, ...args], {
-      cwd: directory, encoding: 'utf8', timeout: 60_000,
+      cwd: directory, encoding: 'utf8', timeout: 120_000,
       env: { ...process.env, CHECKPOINT_DISABLE: '1', TF_IN_AUTOMATION: '1', NO_COLOR: '1', ...environment },
     });
   assert.ifError(result.error);

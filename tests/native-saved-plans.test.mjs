@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { referenceProviderVersion } from './reference-provider-versions.mjs';
 import { planBytes, planMessages, readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 import { readNativeApplyPlan } from '../dist/operations/terraform-native-apply.js';
 
@@ -149,8 +150,8 @@ test('replays recorded provider changes and outputs', {
   const { directory, run } = fixture(t, `
 terraform {
   required_providers {
-    local = { source = "hashicorp/local", version = "2.9.1" }
-    random = { source = "hashicorp/random", version = "3.9.1" }
+    local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" }
+    random = { source = "hashicorp/random", version = "${referenceProviderVersion('random')}" }
   }
 }
 variable "content" { type = string }
@@ -238,7 +239,7 @@ test('replays known data and resolves deferred data during apply', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "terraform_data" "path" { input = "deferred.txt" }
 data "local_file" "known" { filename = "known.txt" }
@@ -270,7 +271,7 @@ test('persists and removes data-only state for native no-change plans', {
 }, (t) => {
   const { directory, configure, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 data "local_file" "known" { filename = "known.txt" }
 `);
@@ -281,7 +282,7 @@ data "local_file" "known" { filename = "known.txt" }
   run(['apply', 'first']);
   const state = () => JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
   assert.equal(state().resources[0].instances[0].attributes.content, 'planned');
-  configure('terraform {\n  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }\n}\n');
+  configure(`terraform {\n  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }\n}\n`);
   run(['plan', '-out=remove'], true);
   run(['apply', 'remove']);
   assert.deepEqual(state().resources, []);
@@ -322,7 +323,7 @@ test('replays archived nested and indexed modules with inherited providers', {
 }, (t) => {
   const { directory, configure, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 provider "local" { alias = "primary" }
 variable "message" { type = string }
@@ -339,7 +340,7 @@ output "values" { value = { for key, child in module.child : key => child.value 
   const childFile = join(directory, 'child', 'main.tf');
   const child = `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "name" { type = string }
 variable "message" { type = string }
@@ -387,7 +388,7 @@ test('replays removal of indexed and deleted modules', {
 }, (t) => {
   const root = `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "names" { type = set(string) }
 module "child" {
@@ -401,7 +402,7 @@ output "names" { value = keys(module.child) }
   mkdirSync(join(directory, 'child'));
   writeFileSync(join(directory, 'child', 'main.tf'), `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "name" { type = string }
 resource "local_file" "file" {
@@ -469,7 +470,7 @@ output "name" {
 test('applies recorded drift before planned changes and persists drift alone', {
   skip: !reference || !providers || process.platform === 'win32',
 }, (t) => {
-  const base = 'terraform {\n  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }\n}\n';
+  const base = `terraform {\n  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }\n}\n`;
   const { directory, configure, run } = fixture(t, base + `
 resource "local_file" "item" {
   filename = "item.txt"
@@ -500,7 +501,7 @@ test('applies refresh-only snapshots without rereading providers', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "item" {
   filename = "item.txt"
@@ -538,7 +539,7 @@ test('checks saved provider selections before applying', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "item" {
   filename = "item.txt"
@@ -565,7 +566,7 @@ test('refresh-only keeps unchanged managed resources when configuration changes'
 }, (t) => {
   const configuration = `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "item" {
   filename = "item.txt"
@@ -668,7 +669,7 @@ test('rereads check-scoped data and reports its current result', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 check "health" {
   data "local_file" "input" { filename = "input.txt" }
@@ -706,7 +707,7 @@ test('evaluates check-scoped data after its dependencies', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "terraform_data" "file" { input = "input.txt" }
 check "health" {
@@ -840,7 +841,7 @@ test('replays provider resource and data source conditions', {
 }, (t) => {
   const { directory, run } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "item" {
   filename = "item.txt"
@@ -1059,7 +1060,7 @@ test('applies native module moves with provider resources', {
 }, (t) => {
   const base = `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 `;
   const { directory, configure, run } = fixture(t, base + `
@@ -1072,7 +1073,7 @@ module "old" {
   mkdirSync(join(directory, 'child'));
   writeFileSync(join(directory, 'child', 'main.tf'), `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "name" { type = string }
 resource "local_file" "item" {

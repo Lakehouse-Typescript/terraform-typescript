@@ -217,6 +217,21 @@ test('join propagates unknown elements in a known collection', () => {
   assert.throws(() => evaluate('join(",", [null])'));
 });
 
+test('sort returns an unknown string list when an element is unknown', () => {
+  const parsed = parseHclExpression('sort(items)');
+  for (const items of [
+    tupleValue([unknownValue(stringType, true)]),
+    tupleValue([unknownValue(stringType), evaluate('"b"')]),
+    tupleValue([evaluate('"a"'), unknownValue(stringType), evaluate('null')]),
+    unknownValue({ kind: 'list', elementType: stringType }),
+  ]) {
+    const result = evaluateExpression(parsed.expression, { scope: { items } });
+    assert.equal(result.state, 'unknown');
+    assert.deepEqual(result.type, { kind: 'list', elementType: stringType });
+    assert.equal(result.sensitive, items.sensitive);
+  }
+});
+
 test('matches the reference console when available', { skip: !process.env.TERRAFORM_REFERENCE }, (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-expression-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

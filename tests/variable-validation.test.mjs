@@ -15,6 +15,24 @@ function fixture(t, files) {
   return directory;
 }
 
+test('validate accepts setproduct over variables without defaults', (t) => {
+  const directory = fixture(t, {
+    'main.tf': `
+      variable "regions" { type = list(string) }
+      variable "tiers" { type = list(string) }
+      locals { pairs = setproduct(var.regions, var.tiers) }
+      resource "terraform_data" "example" {
+        for_each = { for pair in local.pairs : join("-", pair) => pair }
+        input = each.value
+      }
+    `,
+  });
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+  const result = spawnSync(process.execPath, [cli, 'validate', '-json'], { cwd: directory, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(JSON.parse(result.stdout).valid, true);
+});
+
 test('variable declarations are checked before planning', async (t) => {
   const directory = fixture(t, {
     'main.tf': 'variable "number_value" { type = number\n default = "wrong" }\n'

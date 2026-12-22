@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { arch, platform, tmpdir } from 'node:os';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { writeZipArchive } from '../dist/files/zip-write.js';
 import { loadTerraformCliConfiguration, normalizeProviderPattern, providerMethodMatches } from '../dist/providers/cli-config.js';
-import { installProviderRequirements, lockProviderRequirements } from '../dist/providers/registry.js';
+import {
+  installProviderRequirements,
+  lockProviderRequirements,
+  mirrorProviderRequirements,
+  versionSatisfies,
+} from '../dist/providers/registry.js';
 import {
   findInstalledProvider, normalizeProviderSource, parseLockedProviderSelections, readLockedProviderSelections,
 } from '../dist/providers/schema.js';
@@ -47,6 +52,35 @@ function fixture(t) {
   };
   return { directory, mirror, config, unpacked, packed };
 }
+
+test('compares provider versions across constraint operators and prereleases', () => {
+  const cases = [
+    ['1.2.3', '=1.2.3', true],
+    ['1.2.3', '!=1.2.4', true],
+    ['1.2.3', '>1.2.2', true],
+    ['1.2.3', '>=1.2.3', true],
+    ['1.2.3', '<1.2.4', true],
+    ['1.2.3', '<=1.2.3', true],
+    ['1.9.9', '~>1.2', true],
+    ['2.0.0', '~>1.2', false],
+    ['1.2.9', '~>1.2.3', true],
+    ['1.3.0', '~>1.2.3', false],
+    ['1.2.3+build.4', '=1.2.3', true],
+  ];
+  for (const [version, constraints, expected] of cases) {
+    assert.equal(versionSatisfies(version, constraints), expected, `${version} ${constraints}`);
+  }
+  assert.equal(versionSatisfies('1.2.3', '>=1.2, <2'), true);
+  assert.equal(versionSatisfies('1.2.3-beta.2', '>=1.2.3-beta.1, <1.2.3-beta.10'), true);
+  assert.equal(versionSatisfies('1.2.3-alpha', '<1.2.3-beta'), true);
+  assert.equal(versionSatisfies('1.2.3-1', '<1.2.3-alpha'), true);
+  assert.equal(versionSatisfies('1.2.3-beta', '<1.2.3-beta.1'), true);
+  assert.equal(versionSatisfies('1.2.3-beta.1', '>1.2.3-beta'), true);
+  assert.equal(versionSatisfies('1.2.3-beta.1', '>=1.2.3'), false);
+  assert.equal(versionSatisfies('not-a-version', '>=1.0'), false);
+  assert.equal(versionSatisfies('1.2.3', '  '), true);
+  assert.throws(() => versionSatisfies('1.2.3', 'not a constraint'), /Invalid provider version constraint/);
+});
 
 test('installs and locks versions from packed and unpacked mirrors', async (t) => {
   const { directory, mirror, unpacked, packed } = fixture(t);
@@ -90,6 +124,97 @@ test('locks selected mirror packages and validates requests', async (t) => {
   await assert.rejects(lockProviderRequirements([requirement()], { ...options, networkMirror: new URL('https://example.test/') }), /cannot be used together/);
   assert.deepEqual(await lockProviderRequirements([{ localName: 'terraform', source: 'terraform.io/builtin/terraform' }], options),
     { providerCount: 0, packageCount: 0 });
+});
+
+test('installs and replaces packages while writing provider locks', async (t) => {
+  const { directory, mirror, unpacked } = fixture(t);
+  unpacked('1.2.0');
+  const options = {
+    directory,
+    launchDirectory: directory,
+    filesystemMirror: mirror,
+    platforms: [target],
+    installPackages: true,
+  };
+
+  assert.deepEqual(await lockProviderRequirements([requirement('~> 1.2.0')], options), { providerCount: 1, packageCount: 1 });
+  assert.equal((await findInstalledProvider(directory, source)).version, '1.2.0');
+  assert.deepEqual(await lockProviderRequirements([requirement('~> 1.2.0')], { ...options, upgrade: true }), {
+    providerCount: 1,
+    packageCount: 1,
+  });
+  assert.equal((await findInstalledProvider(directory, source)).version, '1.2.0');
+});
+
+test('uses a provider cache package when locking without installing it', async (t) => {
+  const { directory, mirror, unpacked } = fixture(t);
+  unpacked('1.2.0');
+  const cache = join(directory, 'cache');
+  const cachedPackage = join(cache, ...source.split('/'), '1.2.0', `${os}_${architecture}`);
+  mkdirSync(cachedPackage, { recursive: true });
+  writeFileSync(join(cachedPackage, executable), 'cached provider');
+  if (process.platform !== 'win32') chmodSync(join(cachedPackage, executable), 0o755);
+  const previousCache = process.env.TF_PLUGIN_CACHE_DIR;
+  process.env.TF_PLUGIN_CACHE_DIR = cache;
+  try {
+    assert.deepEqual(await lockProviderRequirements([requirement('~> 1.2.0')], {
+      directory,
+      launchDirectory: directory,
+      filesystemMirror: mirror,
+      platforms: [target],
+      enablePluginCache: true,
+    }), { providerCount: 1, packageCount: 1 });
+    assert.equal((await findInstalledProvider(directory, source)).version, '1.2.0');
+  } finally {
+    if (previousCache === undefined) delete process.env.TF_PLUGIN_CACHE_DIR;
+    else process.env.TF_PLUGIN_CACHE_DIR = previousCache;
+  }
+});
+
+test('removes a temporary provider lock file when the lockfile rename fails', async (t) => {
+  const { directory, mirror, unpacked } = fixture(t);
+  unpacked('1.2.0');
+  mkdirSync(join(directory, '.terraform.lock.hcl'));
+  await assert.rejects(lockProviderRequirements([requirement('~> 1.2.0')], {
+    directory,
+    launchDirectory: directory,
+    filesystemMirror: mirror,
+    platforms: [target],
+  }));
+  assert.deepEqual(readdirSync(directory).filter((name) => name.startsWith('.terraform.lock.hcl.tmp-')), []);
+});
+
+test('filters built-in mirror requests and reports unavailable target platforms', async (t) => {
+  const { directory } = fixture(t);
+  assert.deepEqual(await mirrorProviderRequirements([
+    { localName: 'terraform', source: 'terraform.io/builtin/terraform' },
+  ], {
+    directory,
+    targetDirectory: 'empty-mirror',
+    platforms: [],
+    lockFile: false,
+  }), { providerCount: 0, packageCount: 0 });
+
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const address = new URL(input).href;
+    if (address === 'https://registry.terraform.io/.well-known/terraform.json') {
+      return Response.json({ 'providers.v1': '/v1/' });
+    }
+    if (address === 'https://registry.terraform.io/v1/example/demo/versions') {
+      return Response.json({ versions: [{
+        version: '1.2.0',
+        protocols: ['6.0'],
+        platforms: [{ os, arch: architecture }],
+      }] });
+    }
+    throw new Error(`Unexpected registry fixture request ${address}`);
+  });
+  await assert.rejects(mirrorProviderRequirements([requirement()], {
+    directory,
+    targetDirectory: 'unavailable-mirror',
+    platforms: [{ os: 'unknown-os', architecture: 'unknown-arch' }],
+    lockFile: false,
+  }), /is not available for unknown-os_unknown-arch/);
 });
 
 test('validates provider sources, constraints and lock entries', async (t) => {

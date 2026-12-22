@@ -138,3 +138,39 @@ test('import uses local state paths and backs up the output file', {
   assert.equal(existsSync(join(path, 'source')), false);
   assert.equal(existsSync(join(path, 'backup')), false);
 });
+
+test('imports provider resources from keyed and counted child module instances', {
+  skip: !process.env.TERRAFORM_TEST_PROVIDER_DIR || process.platform === 'win32',
+}, (t) => {
+  const path = directory(t);
+  const installed = process.env.TERRAFORM_TEST_PROVIDER_DIR;
+  mkdirSync(join(path, '.terraform'));
+  symlinkSync(join(installed, '.terraform', 'providers'), join(path, '.terraform', 'providers'), 'dir');
+  copyFileSync(join(installed, '.terraform.lock.hcl'), join(path, '.terraform.lock.hcl'));
+  mkdirSync(join(path, 'child'));
+  writeFileSync(join(path, 'main.tf'), `terraform {
+  required_providers { random = { source = "hashicorp/random", version = "~> 3.7" } }
+}
+module "child" { source = "./child" }
+`);
+  writeFileSync(join(path, 'child/main.tf'), `resource "random_id" "keyed" {
+  for_each = { one = "one" }
+  byte_length = 4
+}
+resource "random_id" "counted" {
+  count = 1
+  byte_length = 4
+}
+`);
+  run(path, ['init', '-input=false']);
+  run(path, ['import', '-lock=false', '-state-out=destination', '-backup=-', 'module.child.random_id.keyed["one"]', 'YWJjZA']);
+  run(path, ['import', '-lock=false', '-state=destination', '-state-out=destination', '-backup=-', 'module.child.random_id.counted[0]', 'YWJjZA']);
+  const imported = state(path, 'destination').resources;
+  assert.equal(imported.length, 2);
+  assert.ok(imported.every((resource) => resource.module === 'module.child'));
+  assert.deepEqual(imported.map((resource) => resource.name).sort(), ['counted', 'keyed']);
+  const keyed = imported.find((resource) => resource.name === 'keyed');
+  const counted = imported.find((resource) => resource.name === 'counted');
+  assert.equal(keyed.instances[0].index_key, 'one');
+  assert.equal(counted.instances[0].index_key, 0);
+});

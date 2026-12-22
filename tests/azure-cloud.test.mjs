@@ -35,6 +35,18 @@ test('resolves built-in Azure clouds and storage endpoints', async () => {
   await assert.rejects(resolveAzureCloud({ environment: 'constructor', metadataHost: '' }), /Unsupported Azure cloud/);
 });
 
+test('wraps Azure metadata transport failures with endpoint context', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => { throw new Error('network unavailable'); };
+
+  await assert.rejects(resolveAzureCloud({ metadataHost: 'metadata.example.test' }), (error) => {
+    assert.match(error.message, /Azure metadata request to https:\/\/metadata\.example\.test failed/);
+    assert.equal(error.cause.message, 'network unavailable');
+    return true;
+  });
+});
+
 test('discovers custom cloud endpoints from the metadata host', async (t) => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {

@@ -7,6 +7,15 @@ included in `LICENSE-HCL`.
 The set ordering and hashing rules in `src/runtime/value.ts` are adapted from
 go-cty 1.18.1. The MIT license is included in `LICENSE-CTY`.
 
+## OpenPGP.js
+
+The published package includes the OpenPGP.js 6.3.3 Node bundle under
+LGPL-3.0-or-later. Its source, build instructions, licenses, and bundled library
+sources are in `third_party/openpgpjs`. The library can be replaced at
+`dist/vendor/openpgpjs/openpgp.mjs` with an interface-compatible version.
+
+## Floating-point math
+
 The floating-point logarithm and exponential approximations in `src/runtime/float-math.ts` are adapted from Go's math package.
 
 The logarithm coefficients originate in FreeBSD's `e_log.c`.

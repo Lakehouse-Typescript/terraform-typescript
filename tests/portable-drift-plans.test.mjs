@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { referenceProviderVersion } from './reference-provider-versions.mjs';
 import { isTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -104,7 +105,7 @@ test('exchanges regular plans that recreate resources removed during refresh', {
   const item = join(directory, 'item.txt');
   writeFileSync(join(directory, 'main.tf'), `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "item" {
   filename = "item.txt"

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseHcl } from '../dist/hcl/parser.js';
+import { applyConfigurationOverrides } from '../dist/config/overrides.js';
 import { loadConfiguration } from '../dist/config/loader.js';
 import { collectProviderRequirements } from '../dist/providers/schema.js';
 import { localStateLocation } from '../dist/state/local-backend.js';
@@ -167,4 +169,57 @@ test('override files retain primary ephemeral resources and checks', async (t) =
   assert.equal(attribute(blocks(configuration, 'ephemeral')[0], 'value').value, 'primary');
   assert.equal(blocks(configuration, 'check').length, 1);
   assert.equal(blocks(configuration, 'removed').length, 0);
+});
+
+test('reports malformed override items and duplicate storage settings', () => {
+  const primary = parseHcl('resource "terraform_data" "item" { input = "ready" }\n', 'main.tf');
+  const override = parseHcl(`orphan = true
+locals {
+  invalid {}
+}
+resource "example_item" {}
+provider "example" {
+  token = "new"
+}
+terraform {
+  backend "local" {
+    path = "state.tfstate"
+  }
+  cloud {
+    organization = "example"
+  }
+  required_providers = "invalid"
+}
+`, 'override.tf');
+  const result = applyConfigurationOverrides([
+    { filename: 'main.tf', format: 'hcl', parseResult: primary, diagnostics: primary.diagnostics },
+    { filename: 'override.tf', format: 'hcl', parseResult: override, diagnostics: override.diagnostics },
+  ]);
+
+  assert.deepEqual(result.diagnostics.map((item) => item.summary), [
+    'Unexpected argument in override file',
+    'Invalid local value definition',
+    'Invalid override block',
+    'Duplicate backend configuration',
+  ]);
+  const merged = result.files.find((file) => file.filename === 'override.tf').parseResult.body.items;
+  assert.ok(merged.some((item) => item.kind === 'block' && item.type === 'provider' && item.labels[0] === 'example'));
+});
+
+test('merges only named required-provider keys from grouped HCL expressions', () => {
+  const override = parseHcl(`terraform {
+  required_providers = {
+    (example) = { source = "registry.terraform.io/example/example" }
+    1 = { source = "registry.terraform.io/example/ignored" }
+  }
+}
+`, 'override.tf');
+  assert.deepEqual(override.diagnostics, []);
+  const result = applyConfigurationOverrides([{
+    filename: 'override.tf', format: 'hcl', parseResult: override, diagnostics: [],
+  }]);
+  assert.deepEqual(result.diagnostics, []);
+  const terraform = result.files[0].parseResult.body.items.find((item) => item.kind === 'block' && item.type === 'terraform');
+  const providers = terraform.body.items.find((item) => item.kind === 'block' && item.type === 'required_providers');
+  assert.deepEqual(providers.body.items.map((item) => item.name), ['example']);
 });

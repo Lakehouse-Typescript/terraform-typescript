@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import { fork, spawn, spawnSync } from 'node:child_process';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import forge from 'node-forge';
+import * as OciCommon from 'oci-common';
+import { ObjectStorageClient } from 'oci-objectstorage';
 import { acquireOciStateLock, createOciStateLocation, deleteOciState, forceUnlockOciState,
-  listOciWorkspaces, readOciState, writeOciState } from '../dist/state/oci-backend.js';
+  initializeOciState, listOciWorkspaces, readOciState, writeOciState } from '../dist/state/oci-backend.js';
 import { checkPortableBackendPlans } from './fixtures/portable-backend-plans.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -129,6 +132,8 @@ test('validates OCI paths, authentication, and encryption settings', () => {
   assert.throws(() => createOciStateLocation({ bucket: 'state' }, 'default'), /namespace/);
   assert.throws(() => createOciStateLocation({ ...base, key: '/state' }, 'default'), /key/);
   assert.throws(() => createOciStateLocation({ ...base, auth: 'ResourcePrincipal' }, 'default'), /region/);
+  assert.throws(() => createOciStateLocation({ ...base, auth: 'unsupported' }, 'default'), /authentication mode is invalid/);
+  assert.throws(() => createOciStateLocation({ ...base, bucket: 4 }, 'default'), /OCI bucket setting must be a string/);
   assert.throws(() => createOciStateLocation({ ...base, kms_key_id: 'key', sse_customer_key: 'key',
     sse_customer_key_sha256: 'hash' }, 'default'), /either/);
   assert.doesNotMatch(createOciStateLocation({ ...base, private_key: 'secret' }, 'default').displayName, /secret/);
@@ -153,6 +158,283 @@ test('stores state, checks locks, and deletes only the selected workspace', asyn
   await deleteOciState(blue);
   assert.equal(await readOciState(blue), undefined);
   assert.equal(await readOciState(other), '{"state":"backup"}');
+});
+
+test('validates OCI object bodies and checksum responses', async (t) => {
+  const f = await fixture(t);
+  const location = f.location();
+  const content = Buffer.from('{"state":"checked"}');
+  let head = { eTag: 'etag-one' };
+  let response = {
+    value: Readable.from([content]), contentMd5: createHash('md5').update(content).digest('base64'),
+  };
+  let getArguments;
+  const headMock = t.mock.method(ObjectStorageClient.prototype, 'headObject', async () => head);
+  t.mock.method(ObjectStorageClient.prototype, 'getObject', async (args) => {
+    getArguments = args;
+    return response;
+  });
+  assert.equal(await readOciState(location), content.toString());
+  assert.equal(getArguments.ifMatch, 'etag-one');
+
+  head = {};
+  response = { value: Readable.from([content]), contentMd5: 'malformed-checksum' };
+  assert.equal(await readOciState(location), content.toString());
+  assert.equal(getArguments.ifMatch, undefined);
+  response = { value: Readable.from([content]), contentMd5: Buffer.alloc(16, 1).toString('base64') };
+  await assert.rejects(readOciState(location), /checksum does not match/);
+  response = { value: Readable.from([]) };
+  await assert.rejects(readOciState(location), /object is empty/);
+
+  headMock.mock.mockImplementation(async () => { throw Object.assign(new Error('missing'), { statusCode: 404 }); });
+  assert.equal(await readOciState(location), undefined);
+  headMock.mock.mockImplementation(async () => { throw new Error('storage failed'); });
+  await assert.rejects(readOciState(location), /storage failed/);
+});
+
+test('paginates OCI workspace listings and deletes matching object versions', async (t) => {
+  const f = await fixture(t);
+  const location = f.location();
+  const requests = [];
+  let pages = [
+    { listObjects: { objects: [
+      { name: 'tf-state-env/blue/terraform.tfstate' },
+      { name: 'tf-state-env/nested/blue/terraform.tfstate' },
+      { name: 'tf-state-env/default/terraform.tfstate' },
+      { name: 'outside/green/terraform.tfstate' },
+    ], nextStartWith: 'page-two' } },
+    { listObjects: { objects: undefined } },
+  ];
+  t.mock.method(ObjectStorageClient.prototype, 'listObjects', async (args) => {
+    requests.push(args);
+    return pages.shift();
+  });
+  assert.deepEqual(await listOciWorkspaces(location), ['default', 'blue']);
+  assert.equal(requests[0].prefix, 'tf-state-env/');
+  assert.equal(requests[1].start, 'page-two');
+
+  requests.length = 0;
+  pages = [
+    { listObjects: { objects: [], nextStartWith: 'repeat' } },
+    { listObjects: { objects: [], nextStartWith: 'repeat' } },
+  ];
+  await assert.rejects(listOciWorkspaces(location), /listing did not advance/);
+
+  const versions = f.location('blue');
+  let versionPages = [
+    { objectVersionCollection: { items: [
+      { name: versions.key, versionId: 'old-version' },
+      { name: versions.key, versionId: 'current-version' },
+      { name: 'other-object', versionId: 'unrelated-version' },
+      { name: versions.key },
+    ] }, opcNextPage: 'next-page' },
+    { objectVersionCollection: { items: [{ name: 'other-object', versionId: 'ignored' }] } },
+  ];
+  const deleted = [];
+  const versionCalls = [];
+  t.mock.method(ObjectStorageClient.prototype, 'listObjectVersions', async (args) => {
+    versionCalls.push(args);
+    return versionPages.shift();
+  });
+  t.mock.method(ObjectStorageClient.prototype, 'deleteObject', async (args) => { deleted.push(args); });
+  await deleteOciState(versions);
+  assert.equal(versionCalls[1].page, 'next-page');
+  assert.deepEqual(deleted.map((item) => item.versionId), ['old-version', 'current-version', undefined]);
+  await assert.rejects(deleteOciState(location), /default workspace cannot be deleted/);
+
+  versionPages = [
+    { objectVersionCollection: { items: [], nextPage: 'same' }, opcNextPage: 'same' },
+    { objectVersionCollection: { items: [], nextPage: 'same' }, opcNextPage: 'same' },
+  ];
+  await assert.rejects(deleteOciState(versions), /version listing did not advance/);
+});
+
+test('writes OCI customer and KMS encryption options', async (t) => {
+  const f = await fixture(t);
+  const writes = [];
+  t.mock.method(ObjectStorageClient.prototype, 'putObject', async (args) => { writes.push(args); });
+  const kmsLocation = f.location('default', { kms_key_id: 'kms-key' });
+  await writeOciState(kmsLocation, '{"state":"kms"}');
+  assert.equal(writes[0].opcSseKmsKeyId, 'kms-key');
+  assert.equal(writes[0].contentType, 'application/json');
+  assert.equal(writes[0].contentLength, Buffer.byteLength('{"state":"kms"}'));
+  const customerLocation = f.location('blue', {
+    sse_customer_key: 'customer-key', sse_customer_key_sha256: 'customer-hash', sse_customer_algorithm: 'AES256',
+  });
+  await writeOciState(customerLocation, '{"state":"customer"}');
+  assert.equal(writes[1].opcSseCustomerKey, 'customer-key');
+  assert.equal(writes[1].opcSseCustomerKeySha256, 'customer-hash');
+  assert.equal(writes[1].opcSseCustomerAlgorithm, 'AES256');
+});
+
+test('initializes OCI state under a conditional lock and skips existing state', async (t) => {
+  const f = await fixture(t);
+  const location = f.location();
+  let stateExists = false;
+  let heads = 0;
+  const writes = [];
+  let lockBody;
+  t.mock.method(ObjectStorageClient.prototype, 'headObject', async ({ objectName }) => {
+    if (objectName.endsWith('.lock')) throw new Error('unexpected lock head request');
+    heads += 1;
+    if (!stateExists) throw Object.assign(new Error('missing'), { statusCode: 404 });
+    return {};
+  });
+  t.mock.method(ObjectStorageClient.prototype, 'putObject', async (request) => {
+    writes.push(request);
+    if (request.objectName.endsWith('.lock')) lockBody = request.putObjectBody;
+  });
+  t.mock.method(ObjectStorageClient.prototype, 'getObject', async () => ({
+    value: Readable.from([lockBody]), eTag: 'lock-etag',
+  }));
+  const deleted = [];
+  t.mock.method(ObjectStorageClient.prototype, 'deleteObject', async (request) => { deleted.push(request); });
+
+  await initializeOciState(location);
+  assert.equal(heads, 2);
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0].objectName.endsWith('.lock'));
+  assert.equal(writes[1].objectName, location.key);
+  assert.equal(deleted.length, 1);
+  stateExists = true;
+  await initializeOciState(location);
+  assert.equal(heads, 3);
+  assert.equal(writes.length, 2);
+});
+
+test('handles OCI lock retry deadlines and invalid lock responses', async (t) => {
+  const location = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket', region: 'us-phoenix-1' }, 'default');
+  await assert.rejects(acquireOciStateLock(location, 'test', -1), /non-negative duration/);
+  location.lockId = 'held';
+  await assert.rejects(acquireOciStateLock(location, 'test'), /already locked/);
+  delete location.lockId;
+
+  let writes = 0;
+  location.settings.client = Promise.resolve({
+    putObject: async () => {
+      writes += 1;
+      throw Object.assign(new Error('conditional conflict'), { statusCode: writes === 1 ? 409 : 412 });
+    },
+  });
+  const now = [100, 100, 105];
+  t.mock.method(Date, 'now', () => now.shift() ?? 105);
+  await assert.rejects(acquireOciStateLock(location, 'test', 5), (error) => {
+    assert.match(error.message, /locked at/);
+    assert.equal(error.cause.statusCode, 412);
+    return true;
+  });
+  assert.equal(writes, 2);
+
+  const invalidLock = { ...location, lockId: undefined };
+  let lockBody = 'not-json';
+  location.settings.client = Promise.resolve({
+    getObject: async () => ({ value: Readable.from([lockBody]) }),
+  });
+  await assert.rejects(forceUnlockOciState(invalidLock, 'expected'), /information is invalid/);
+  lockBody = JSON.stringify({ ID: 'expected' });
+  await assert.rejects(forceUnlockOciState(invalidLock, 'expected'), /no entity tag/);
+});
+
+test('loads OCI API key profiles and supports non-API authentication providers', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'terraform-oci-auth-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = new Map(Object.entries(process.env).filter(([name]) => name.startsWith('OCI_')
+    || ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].includes(name)));
+  for (const name of environment.keys()) delete process.env[name];
+  process.env.OCI_HOME_OVERRIDE = root;
+  delete process.env.OCI_object_storage_endpoint;
+  process.env.OCI_domain_name_override = 'example.test';
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+  process.env.NO_PROXY = '';
+  t.after(() => {
+    for (const name of Object.keys(process.env)) if (name.startsWith('OCI_')
+      || ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].includes(name)) {
+      delete process.env[name];
+    }
+    for (const [name, value] of environment) process.env[name] = value;
+  });
+
+  const observations = [];
+  const providerForRegion = () => {
+    const region = OciCommon.Region.fromRegionId('us-phoenix-1')
+      || OciCommon.Region.register('us-phoenix-1', OciCommon.Realm.OC1);
+    return {
+      getPassphrase: () => undefined,
+      getAuthType: () => 'test',
+      getDelegationToken: () => undefined,
+      getRegion: () => region,
+    };
+  };
+  t.mock.method(ObjectStorageClient.prototype, 'headObject', async function () {
+    observations.push({ endpoint: this.endpoint, region: this._regionId });
+    throw Object.assign(new Error('not found'), { statusCode: 404 });
+  });
+  const incomplete = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', region: 'us-phoenix-1', tenancy_ocid: 'ocid1.tenancy',
+  }, 'default', root);
+  await assert.rejects(readOciState(incomplete), /API key authentication requires tenancy/);
+
+  const keys = forge.pki.rsa.generateKeyPair({ bits: 1024, e: 0x10001 });
+  const privateKeyPath = join(root, 'api-key.pem');
+  writeFileSync(privateKeyPath, forge.pki.privateKeyToPem(keys.privateKey));
+  const ociDirectory = join(root, '.oci');
+  mkdirSync(ociDirectory);
+  writeFileSync(join(ociDirectory, 'config'), `[TEST]\ntenancy=ocid1.tenancy\nuser=ocid1.user\nfingerprint=aa:bb:cc\nkey_file=${privateKeyPath}\nregion=us-phoenix-1\n`);
+  const apiKey = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket', config_file_profile: 'TEST' }, 'default', root);
+  assert.equal(await readOciState(apiKey), undefined);
+  assert.equal(observations.at(-1).region, 'us-phoenix-1');
+  assert.match(observations.at(-1).endpoint, /example\.test$/u);
+
+  const securityToken = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'SecurityToken', region: 'us-phoenix-1', config_file_profile: 'TEST',
+  }, 'default', root);
+  assert.equal(await readOciState(securityToken), undefined);
+
+  const resourceBuilder = t.mock.method(OciCommon.ResourcePrincipalAuthenticationDetailsProvider, 'builder', providerForRegion);
+  const resourcePrincipal = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'ResourcePrincipal', region: 'us-phoenix-1',
+  }, 'default', root);
+  assert.equal(await readOciState(resourcePrincipal), undefined);
+  assert.equal(resourceBuilder.mock.callCount(), 1);
+
+  let okeBuilderArgs;
+  t.mock.method(OciCommon.OkeWorkloadIdentityAuthenticationDetailsProvider, 'builder', (...args) => {
+    okeBuilderArgs = args;
+    return providerForRegion();
+  });
+  const okeIdentity = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket', auth: 'OkeWorkloadIdentity' }, 'default', root);
+  assert.equal(await readOciState(okeIdentity), undefined);
+  assert.deepEqual(okeBuilderArgs, [undefined, undefined]);
+
+  const instanceRegions = [];
+  t.mock.method(OciCommon.InstancePrincipalsAuthenticationDetailsProviderBuilder.prototype, 'build', async function () {
+    instanceRegions.push(this.region?.regionId);
+    return { ...providerForRegion(), getRegion: () => this.region };
+  });
+  const instancePrincipal = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipal', region: 'us-phoenix-1',
+  }, 'default', root);
+  assert.equal(await readOciState(instancePrincipal), undefined);
+  assert.equal(instanceRegions.at(-1), 'us-phoenix-1');
+
+  const certificate = forge.pki.createCertificate();
+  certificate.publicKey = keys.publicKey;
+  certificate.serialNumber = '02';
+  certificate.validity.notBefore = new Date(Date.now() - 60_000);
+  certificate.validity.notAfter = new Date(Date.now() + 60_000);
+  certificate.setSubject([{ name: 'commonName', value: 'instance.example.test' }]);
+  certificate.setIssuer(certificate.subject.attributes);
+  certificate.sign(keys.privateKey, forge.md.sha256.create());
+  writeFileSync(join(root, 'ip_cert.pem'), forge.pki.certificateToPem(certificate));
+  writeFileSync(join(root, 'intermediate.pem'), forge.pki.certificateToPem(certificate));
+  writeFileSync(join(root, 'ip_key.pem'), forge.pki.privateKeyToPem(keys.privateKey));
+  process.env.OCI_test_certificates_location = root;
+  const instanceWithCerts = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipalWithCerts', region: 'us-phoenix-1',
+    tenancy_ocid: 'ocid1.tenancy',
+  }, 'default', root);
+  assert.equal(await readOciState(instanceWithCerts), undefined);
+  assert.equal(instanceRegions.at(-1), 'us-phoenix-1');
 });
 
 test('shares state and conditional locks with Terraform', { skip: !reference }, async (t) => {

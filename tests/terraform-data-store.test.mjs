@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readDynamicAttribute } from '../dist/state/terraform-data.js';
+import { parseHclJson } from '../dist/hcl/json.js';
 import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -85,6 +87,14 @@ test('store writes stay unknown in plans and retain sensitivity in state', (t) =
   run(directory, ['apply', 'plan']);
   run(directory, ['plan', '-detailed-exitcode', '-var=revision=two']);
   if (reference) run(directory, ['plan', '-detailed-exitcode', '-var=revision=two'], reference);
+});
+
+test('reads older untyped dynamic state attributes after invalid type metadata', () => {
+  const parsed = parseHclJson('{"type":"not-a-terraform-type","value":"legacy"}');
+  assert.deepEqual(parsed.diagnostics, []);
+  const value = readDynamicAttribute(parsed.value);
+  assert.equal(value.state, 'known');
+  assert.equal(value.type.kind, 'object');
 });
 
 test('store plans match Terraform for updates, replacements and sensitivity changes', { skip: !reference }, (t) => {

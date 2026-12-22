@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { referenceProviderVersion } from './reference-provider-versions.mjs';
 import { planBytes, readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -95,7 +96,7 @@ output "both" { value = [terraform_data.target.output, terraform_data.other.outp
 });
 
 test('applies native indexed module targets with provider resources', { skip: !reference || !providers || process.platform === 'win32' }, (t) => {
-  const required = `terraform {\n  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }\n}\n`;
+  const required = `terraform {\n  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }\n}\n`;
   const { directory, run, state } = fixture(t, required + `
 variable "value" { default = "old" }
 module "child" {
@@ -147,7 +148,7 @@ output "other" { value = terraform_data.other.output }
 test('replays targeted provider data reads after their dependencies', { skip: !reference || !providers || process.platform === 'win32' }, (t) => {
   const { directory, run, state } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "value" { default = "old" }
 resource "local_file" "item" {
@@ -226,7 +227,7 @@ output "selected" { value = terraform_data.selected.output }
 test('writes multiple target archives with provider replacements', { skip: !reference || !providers || process.platform === 'win32' }, async (t) => {
   const { directory, run, state } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 variable "value" { default = "old" }
 resource "local_file" "first" {
@@ -295,7 +296,7 @@ output "other" { value = terraform_data.other.output }
 test('applies targeted refresh-only provider snapshots', { skip: !reference || !providers || process.platform === 'win32' }, (t) => {
   const { directory, run, state } = fixture(t, `
 terraform {
-  required_providers { local = { source = "hashicorp/local", version = "2.9.1" } }
+  required_providers { local = { source = "hashicorp/local", version = "${referenceProviderVersion('local')}" } }
 }
 resource "local_file" "selected" {
   filename = "\${path.root}/selected.txt"

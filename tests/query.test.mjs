@@ -157,6 +157,25 @@ list "example_item" "empty" {
     assert.match(run(['query', '-policies=policies']).stderr, /policy evaluation is unavailable/);
   });
 
+test('query preserves warning-only results and uses provider-generated configuration',
+  { skip: process.platform === 'win32' }, (t) => {
+    const { directory, run } = project(t);
+    const query = join(directory, 'find.tfquery.hcl');
+    writeFileSync(query, 'list "example_item" "warning" {\n  provider = example\n  config { filter = "warn-no-identity" }\n}\n');
+    const warning = run(['query', '-json']);
+    assert.equal(warning.status, 0, warning.stdout + warning.stderr);
+    assert.match(warning.stdout, /No identity available/);
+    assert.match(warning.stdout, /list_complete/);
+
+    writeFileSync(query, 'list "example_item" "items" {\n  provider = example\n  config { filter = "generated" }\n}\n');
+    const generated = run(['query', '-generate-config-out=generated.tf'], false,
+      { TF_QUERY_FIXTURE_GENERATE_CONFIG: '1' });
+    assert.equal(generated.status, 0, generated.stdout + generated.stderr);
+    const source = readFileSync(join(directory, 'generated.tf'), 'utf8');
+    assert.match(source, /resource "example_item"/);
+    assert.match(source, /name\s*=\s*"Name 0"/);
+  });
+
 test('query evaluates planned dependencies without applying or writing state',
   { skip: process.platform === 'win32' }, (t) => {
     const { directory, run } = project(t);

@@ -3,14 +3,10 @@ import * as protoLoader from '@grpc/proto-loader';
 import { decode, encode } from '@msgpack/msgpack';
 import forge from 'node-forge';
 import { appendFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
-const include = dirname(require('google-proto-files').getProtoPath('protobuf'));
-const definition = protoLoader.loadSync(proto, { keepCase: true, includeDirs: [include] });
+const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition).tfplugin6.Provider.service;
 const attribute = (name, flags) => ({ name, type: Buffer.from('"string"'), ...flags });
 const wire = (value) => ({ msgpack: Buffer.from(encode(value)) });
@@ -28,6 +24,7 @@ server.addService(service, {
     list_resource_schemas: { example_item: { version: 1, block: { attributes: [
       attribute('filter', { optional: true }), attribute('token', { optional: true, sensitive: true }),
     ] } } },
+    server_capabilities: { generate_resource_config: process.env.TF_QUERY_FIXTURE_GENERATE_CONFIG === '1' },
   }),
   GetResourceIdentitySchemas: (_call, done) => done(null, { identity_schemas: {
     example_item: { version: 2, identity_attributes: [
@@ -44,6 +41,11 @@ server.addService(service, {
   ListResource: (call) => {
     const config = decode(call.request.config.msgpack);
     trace('list', { config, include: call.request.include_resource_object, limit: String(call.request.limit) });
+    if (config.filter === 'warn-no-identity') {
+      call.write({ diagnostic: [{ severity: 2, summary: 'No identity available', detail: 'The warning was retained.' }] });
+      call.end();
+      return;
+    }
     if (config.filter === 'warn') call.write({ diagnostic: [{ severity: 2, summary: 'Query warning', detail: 'A warning from the fixture.' }] });
     if (config.filter === 'error') {
       call.write({ diagnostic: [{ severity: 1, summary: 'Query failed', detail: 'The fixture failed.' }] });
@@ -58,6 +60,10 @@ server.addService(service, {
       }
     }
     call.end();
+  },
+  GenerateResourceConfig: (call, done) => {
+    const state = decode(call.request.state.msgpack);
+    done(null, { config: wire({ name: state.name }) });
   },
   StopProvider: (_call, done) => done(null, {}),
 });

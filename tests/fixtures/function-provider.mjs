@@ -3,15 +3,11 @@ import * as protoLoader from '@grpc/proto-loader';
 import { decode, encode, ExtData } from '@msgpack/msgpack';
 import forge from 'node-forge';
 import { appendFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const version = process.env.TF_FUNCTION_FIXTURE_PROTOCOL === '5' ? 5 : 6;
 const proto = fileURLToPath(new URL('../../proto/tfplugin' + version + '.proto', import.meta.url));
-const include = dirname(require('google-proto-files').getProtoPath('protobuf'));
-const definition = protoLoader.loadSync(proto, { keepCase: true, includeDirs: [include] });
+const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition)['tfplugin' + version].Provider.service;
 const type = (name) => Buffer.from(JSON.stringify(name));
 const parameter = (name, constraint = 'string', flags = {}) => ({ name, type: type(constraint), ...flags });
@@ -26,6 +22,17 @@ const functions = {
   changing: { parameters: [], return: result },
   decorate: { parameters: [parameter('value')], return: result },
 };
+if (process.env.TF_FUNCTION_FIXTURE_WORKER_EDGE_CASES === '1') {
+  Object.assign(functions, {
+    no_parameters: { parameters: null, return: result },
+    empty: { parameters: [], return: result },
+    bad_return: { parameters: [] },
+    bad_type: { parameters: [], return: { type: 'string' } },
+    fail_unknown: { parameters: [], return: result },
+    fail_bad_index: { parameters: [parameter('value')], return: result },
+    fail_variadic: { parameters: [parameter('separator')], variadic_parameter: parameter('part'), return: result },
+  });
+}
 const trace = (event) => {
   if (process.env.TF_FUNCTION_FIXTURE_TRACE) {
     appendFileSync(process.env.TF_FUNCTION_FIXTURE_TRACE, JSON.stringify({ event, pid: process.pid }) + '\n');
@@ -35,8 +42,24 @@ trace('start');
 let count = 0;
 const server = new grpc.Server();
 server.addService(service, {
-  GetProviderSchema: (_call, done) => { trace('schema'); done(null, { provider: { block: {} }, functions }); },
-  GetSchema: (_call, done) => { trace('schema'); done(null, { provider: { block: {} }, functions }); },
+  GetProviderSchema: (_call, done) => {
+    trace('schema');
+    done(null, {
+      provider: { block: {} }, functions,
+      ...(process.env.TF_FUNCTION_FIXTURE_SCHEMA_ERROR === '1'
+        ? { diagnostics: [{ severity: 'ERROR', summary: 'fixture schema failure' }] } : {}),
+      ...(process.env.TF_FUNCTION_FIXTURE_EMPTY_SCHEMA === '1' ? { functions: undefined } : {}),
+    });
+  },
+  GetSchema: (_call, done) => {
+    trace('schema');
+    done(null, {
+      provider: { block: {} }, functions,
+      ...(process.env.TF_FUNCTION_FIXTURE_SCHEMA_ERROR === '1'
+        ? { diagnostics: [{ severity: 'ERROR', summary: 'fixture schema failure' }] } : {}),
+      ...(process.env.TF_FUNCTION_FIXTURE_EMPTY_SCHEMA === '1' ? { functions: undefined } : {}),
+    });
+  },
   CallFunction: (call, done) => {
     const { name, arguments: args } = call.request;
     trace(name);
@@ -49,6 +72,11 @@ server.addService(service, {
       case 'inspect': value = hasUnknown(values[0]) ? 'unknown' : 'known'; break;
       case 'known': value = 'called'; break;
       case 'fail': done(null, { error: { text: 'fixture rejected the value', function_argument: 0 } }); return;
+      case 'fail_unknown': done(null, { error: { text: 'fixture rejected without an argument' } }); return;
+      case 'fail_bad_index': done(null, { error: { text: 'fixture rejected with an unknown argument index', function_argument: 1 } }); return;
+      case 'fail_variadic': done(null, { error: { text: 'fixture rejected the variadic value', function_argument: 1 } }); return;
+      case 'empty': done(null, {}); return;
+      case 'no_parameters': value = 'no-parameters'; break;
       case 'changing': value = String(++count); break;
       case 'decorate': value = (process.env.TF_FUNCTION_FIXTURE_MODE ?? '') + values[0]; break;
       default: done(null, { error: { text: 'unknown function' } }); return;

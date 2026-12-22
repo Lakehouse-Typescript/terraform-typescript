@@ -1,13 +1,9 @@
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
-const include = dirname(require('google-proto-files').getProtoPath('protobuf'));
-const definition = protoLoader.loadSync(proto, { keepCase: true, includeDirs: [include] });
+const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition).tfplugin6.Provider.service;
 const attribute = (name, flags) => ({ name, type: Buffer.from('"string"'), ...flags });
 const dynamic = (value) => ({ json: Buffer.from(JSON.stringify(value)) });

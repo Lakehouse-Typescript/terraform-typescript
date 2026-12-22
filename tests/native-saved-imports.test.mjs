@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { referenceProviderVersion } from './reference-provider-versions.mjs';
 
 const reference = process.env.TERRAFORM_REFERENCE;
 const providers = process.env.TERRAFORM_TEST_PROVIDER_DIR;
@@ -99,7 +100,7 @@ import {
 test('replays provider imports in indexed modules', { skip: !reference || !providers }, (t) => {
   const required = `
 terraform {
-  required_providers { random = { source = "hashicorp/random", version = "3.9.1" } }
+  required_providers { random = { source = "hashicorp/random", version = "${referenceProviderVersion('random')}" } }
 }
 `;
   const { directory, configure, run, state } = fixture(t, required + `

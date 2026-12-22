@@ -4,14 +4,10 @@ import forge from 'node-forge';
 import { decode, encode, ExtData } from '@msgpack/msgpack';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
-const include = dirname(require('google-proto-files').getProtoPath('protobuf'));
-const definition = protoLoader.loadSync(proto, { keepCase: true, includeDirs: [include] });
+const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition).tfplugin6.Provider.service;
 const attribute = (name, flags) => ({ name, type: Buffer.from('"string"'), ...flags });
 const unpack = (value) => value?.msgpack?.length ? decode(value.msgpack)
@@ -26,7 +22,7 @@ const server = new grpc.Server();
 server.addService(service, {
   GetProviderSchema: (_call, done) => done(null, {
     provider: { block: { attributes: [attribute('token', { optional: true, sensitive: true })] } },
-    ephemeral_resource_schemas: { example_token: { block: { attributes: [
+    ephemeral_resource_schemas: process.env.TF_EPHEMERAL_FIXTURE_OMIT_SCHEMA === '1' ? {} : { example_token: { version: Number(process.env.TF_EPHEMERAL_FIXTURE_VERSION ?? 0), block: { attributes: [
       attribute('seed', { optional: true }), attribute('result', { computed: true }),
     ] } } },
     resource_schemas: { example_item: { block: { attributes: [
@@ -45,10 +41,20 @@ server.addService(service, {
     const token = randomBytes(12).toString('hex');
     const seed = unpack(call.request.config)?.seed ?? null;
     event('open', token, { seed });
-    done(null, { result: packed({ seed, result: token }), private: Buffer.from(token) });
+    if (process.env.TF_EPHEMERAL_FIXTURE_DEFER_OPEN === '1') {
+      done(null, { deferred: { reason: 1 } });
+      return;
+    }
+    const result = process.env.TF_EPHEMERAL_FIXTURE_INCOMPLETE_RESULT === '1'
+      ? new ExtData(0, Uint8Array.of(0)) : token;
+    done(null, { result: packed({ seed, result }), private: Buffer.from(token) });
   },
   CloseEphemeralResource: (call, done) => {
     event('close', call.request.private?.toString('utf8'));
+    if (process.env.TF_EPHEMERAL_FIXTURE_CLOSE_ERROR === '1') {
+      done(new Error('Fixture could not close the ephemeral resource.'));
+      return;
+    }
     done(null, {});
   },
   ValidateResourceConfig: (_call, done) => done(null, {}),

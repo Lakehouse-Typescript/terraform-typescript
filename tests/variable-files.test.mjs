@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadAutomaticVariableValues } from '../dist/config/variables.js';
+import { loadAutomaticVariableValues, loadVariableFile } from '../dist/config/variables.js';
 
 function fixture(t, files) {
   const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-variables-'));
@@ -34,6 +34,13 @@ test('automatic files override defaults in filename byte order across both forma
   });
   const variables = await loadAutomaticVariableValues(directory);
   assert.equal(variables.get('example')?.value, 'lowercase');
+});
+
+test('rejects duplicate properties nested inside JSON variable arrays', async (t) => {
+  const directory = fixture(t, {
+    'nested.tfvars.json': '{"values":[{"name":"first","name":"second"}]}',
+  });
+  await assert.rejects(loadVariableFile(join(directory, 'nested.tfvars.json')), /JSON property "name" is defined more than once/);
 });
 
 test('apply uses the same default-file precedence', (t) => {

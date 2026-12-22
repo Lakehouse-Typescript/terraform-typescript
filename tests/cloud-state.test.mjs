@@ -17,6 +17,7 @@ import {
   acquireAzureStateLock, azureStateLocationForWorkspace, createAzureStateLocation, deleteAzureState,
   forceUnlockAzureState, listAzureWorkspaces, readAzureState, writeAzureState,
 } from '../dist/state/azure-backend.js';
+import { initializeStateLocation } from '../dist/state/backend.js';
 
 const failure = (name, statusCode) => Object.assign(new Error(name), { name, statusCode, code: statusCode });
 
@@ -83,6 +84,20 @@ test('S3 state writes checksums, encryption settings and workspace keys', async 
   assert.equal(items.size, 0);
 });
 
+test('initializes missing S3, GCS, and Azure state under their configured locks', async () => {
+  const s3 = s3Fixture();
+  await initializeStateLocation({ workspace: 'default', filename: 's3://bucket/state', s3: s3.location });
+  assert.ok(await readS3State(s3.location));
+
+  const gcs = gcsFixture();
+  await initializeStateLocation({ workspace: 'default', filename: 'gs://bucket/state', gcs: gcs.location });
+  assert.ok(await readGcsState(gcs.location));
+
+  const azure = azureFixture();
+  await initializeStateLocation({ workspace: 'default', filename: 'azurerm://account/container/state', azure: azure.location });
+  assert.ok(await readAzureState(azure.location));
+});
+
 test('S3 and DynamoDB locks check ownership and clean up on conflicts', async () => {
   const { location, objects, items } = s3Fixture();
   const release = await acquireS3StateLock(location, 'plan');
@@ -126,6 +141,45 @@ test('S3 detects checksum mismatches and tolerates unavailable digest storage', 
   assert.match(warnings[1], /unable to store/);
 });
 
+test('retries S3 checksum reads and lockfile acquisition before their deadlines', async (t) => {
+  const checksum = s3Fixture();
+  await writeS3State(checksum.location, 'state');
+  checksum.items.set('bucket/state-md5', { Digest: { S: '0'.repeat(32) } });
+  let nowCalls = 0;
+  const checksumClock = t.mock.method(Date, 'now', () => [0, 0, 10_000][nowCalls++] ?? 10_000);
+  const immediateTimer = t.mock.method(globalThis, 'setTimeout', (callback) => { callback(); return 0; });
+  await assert.rejects(readS3State(checksum.location), /does not match/u);
+  checksumClock.mock.restore();
+  immediateTimer.mock.restore();
+
+  const contested = s3Fixture();
+  contested.objects.set('state.tflock', { body: JSON.stringify({ ID: 'existing-lock' }), etag: '"lock"' });
+  let lockClock = 0;
+  const lockClockMock = t.mock.method(Date, 'now', () => [0, 1, 2][lockClock++] ?? 2);
+  await assert.rejects(acquireS3StateLock(contested.location, 'plan', 2), /lock ID existing-lock/u);
+  lockClockMock.mock.restore();
+});
+
+test('reports DynamoDB lock-holder lookup failures and S3 lock cleanup failures', async () => {
+  const lookup = s3Fixture();
+  lookup.location.useLockfile = false;
+  lookup.items.set('bucket/state', { Info: { S: '{"ID":"existing-lock"}' } });
+  lookup.location.dynamodbClient = { async send(command) {
+    if (command.constructor.name === 'PutItemCommand') throw failure('ConditionalCheckFailedException');
+    throw new Error('DynamoDB lock lookup unavailable');
+  } };
+  await assert.rejects(acquireS3StateLock(lookup.location, 'plan'), /locked by another operation at bucket\/state/u);
+
+  const cleanup = s3Fixture();
+  cleanup.items.set('bucket/state', { Info: { S: '{"ID":"existing-lock"}' } });
+  const originalSend = cleanup.location.client.send.bind(cleanup.location.client);
+  cleanup.location.client.send = async (command) => {
+    if (command.constructor.name === 'DeleteObjectCommand') throw new Error('S3 lock cleanup failed');
+    return originalSend(command);
+  };
+  await assert.rejects(acquireS3StateLock(cleanup.location, 'plan'), AggregateError);
+});
+
 test('S3 validates settings and lists paginated workspaces', async (t) => {
   const options = { bucket: 'bucket', key: 'state', region: 'us-east-1', accessKey: 'access', secretKey: 'secret' };
   const location = createS3StateLocation(options, 'blue');
@@ -144,6 +198,35 @@ test('S3 validates settings and lists paginated workspaces', async (t) => {
   });
   assert.deepEqual(await listS3Workspaces(options), new Set(['blue', 'green']));
   assert.equal(calls[1].ContinuationToken, 'next');
+});
+
+test('constructs S3 profile, web-identity, and assumed-role credential chains', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-s3-credentials-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const tokenFile = join(directory, 'identity-token');
+  writeFileSync(tokenFile, 'fixture-token');
+  const base = { bucket: 'bucket', key: 'state', region: 'us-west-2' };
+  const locations = [
+    createS3StateLocation({ ...base, profile: 'fixture-profile' }, 'default'),
+    createS3StateLocation({ ...base, accessKey: 'access', secretKey: 'secret', token: 'session' }, 'default'),
+    createS3StateLocation({ ...base, assumeRoleWithWebIdentity: {
+      roleArn: 'arn:aws:iam::123456789012:role/web', tokenFile, sessionName: 'from-file', durationSeconds: 900,
+      policy: '{}', policyArns: ['arn:aws:iam::aws:policy/ReadOnlyAccess'],
+    } }, 'default'),
+    createS3StateLocation({ ...base, assumeRoleWithWebIdentity: {
+      roleArn: 'arn:aws:iam::123456789012:role/web', token: 'inline-token', sessionName: 'inline', durationSeconds: 900,
+      policy: '{}', policyArns: ['arn:aws:iam::aws:policy/ReadOnlyAccess'],
+    } }, 'default'),
+    createS3StateLocation({ ...base, assumeRole: {
+      roleArn: 'arn:aws:iam::123456789012:role/state', sessionName: 'assumed', durationSeconds: 900,
+      externalId: 'external', policy: '{}', policyArns: ['arn:aws:iam::aws:policy/ReadOnlyAccess'],
+      sourceIdentity: 'terraform', tags: { owner: 'state' }, transitiveTagKeys: ['owner'],
+    } }, 'default'),
+  ];
+  t.after(() => locations.forEach((location) => location.client.destroy()));
+
+  assert.equal(locations.length, 5);
+  assert.ok(locations.every((location) => location.client));
 });
 
 function gcsFixture(options = {}) {
@@ -281,4 +364,119 @@ test('Azure leases check ownership and support force unlock', async () => {
   await forceUnlockAzureState(other, location.leaseId);
   assert.equal(blobs.get('state').lease, undefined);
   await assert.rejects(acquireAzureStateLock(location, 'plan', -1), /non-negative/);
+});
+
+test('Azure locations resolve credential paths and preserve empty-state semantics', async () => {
+  const options = {
+    storageAccountName: 'account', containerName: 'container', key: 'state',
+    clientIdFilePath: 'credentials/client-id', clientSecretFilePath: 'credentials/secret',
+    clientCertificatePath: 'credentials/certificate.pfx', oidcTokenFilePath: 'credentials/oidc-token',
+  };
+  const location = createAzureStateLocation(options, 'blue', '/workspace');
+  assert.equal(location.options.clientIdFilePath, '/workspace/credentials/client-id');
+  assert.equal(location.options.clientSecretFilePath, '/workspace/credentials/secret');
+  assert.equal(location.options.clientCertificatePath, '/workspace/credentials/certificate.pfx');
+  assert.equal(location.options.oidcTokenFilePath, '/workspace/credentials/oidc-token');
+  assert.equal(location.blobName, 'stateenv:blue');
+  assert.throws(() => createAzureStateLocation({ ...options, storageAccountName: '' }, 'default'), /storage_account_name/);
+  assert.throws(() => createAzureStateLocation({ ...options, containerName: '' }, 'default'), /container_name/);
+  assert.throws(() => createAzureStateLocation({ ...options, key: '' }, 'default'), /key/);
+
+  const fixture = azureFixture();
+  fixture.blobs.set('state', { data: Buffer.alloc(0), metadata: {}, snapshots: 0 });
+  assert.equal(await readAzureState(fixture.location), undefined);
+  fixture.location.leaseId = 'previous-lease';
+  const nextWorkspace = azureStateLocationForWorkspace(fixture.location, 'green');
+  assert.equal(nextWorkspace.blobName, 'stateenv:green');
+  assert.equal('leaseId' in nextWorkspace, false);
+});
+
+test('Azure state reads, writes, and deletes propagate service failures', async () => {
+  const { location } = azureFixture();
+  const container = location.serviceClient.getContainerClient('container');
+  const blob = container.getBlockBlobClient('state');
+  container.getBlockBlobClient = () => blob;
+  blob.downloadToBuffer = async () => { throw failure('download unavailable', 503); };
+  await assert.rejects(readAzureState(location), /download unavailable/);
+  blob.getProperties = async () => { throw failure('properties unavailable', 500); };
+  await assert.rejects(writeAzureState(location, 'state'), /properties unavailable/);
+  blob.delete = async () => { throw failure('delete unavailable', 500); };
+  await assert.rejects(deleteAzureState(location), /delete unavailable/);
+});
+
+test('Azure lease cleanup releases acquired leases after metadata failures', async () => {
+  const { location, blobs } = azureFixture();
+  const container = location.serviceClient.getContainerClient('container');
+  const blob = container.getBlockBlobClient('state');
+  container.getBlockBlobClient = () => blob;
+  blob.setMetadata = async () => { throw failure('metadata write rejected', 500); };
+  await assert.rejects(acquireAzureStateLock(location, 'plan'), /metadata write rejected/);
+  assert.equal(location.leaseId, undefined);
+  assert.equal(blobs.get('state').lease, undefined);
+});
+
+test('Azure lock release checks that lock metadata still identifies its lease', async () => {
+  const missing = azureFixture();
+  const missingRelease = await acquireAzureStateLock(missing.location, 'plan');
+  delete missing.blobs.get('state').metadata.terraformlockid;
+  await assert.rejects(missingRelease(), /lock metadata is missing/);
+
+  const changed = azureFixture();
+  const changedRelease = await acquireAzureStateLock(changed.location, 'plan');
+  changed.blobs.get('state').metadata.terraformlockid = Buffer.from(JSON.stringify({ ID: 'changed' })).toString('base64');
+  await assert.rejects(changedRelease(), /no longer matches the lock metadata/);
+});
+
+test('Azure retries lock conflicts and tolerates unavailable lock metadata', async () => {
+  const { location } = azureFixture();
+  const release = await acquireAzureStateLock(location, 'plan');
+  await assert.rejects(acquireAzureStateLock(location, 'apply', 5), /Azure state is locked/);
+
+  const container = location.serviceClient.getContainerClient('container');
+  const blob = container.getBlockBlobClient('state');
+  container.getBlockBlobClient = () => blob;
+  const getProperties = blob.getProperties;
+  let propertyReads = 0;
+  blob.getProperties = async (options) => {
+    propertyReads += 1;
+    if (propertyReads === 2) throw failure('lock metadata unavailable', 500);
+    return getProperties(options);
+  };
+  await assert.rejects(acquireAzureStateLock(location, 'apply'), /Azure state is locked at .*leased/);
+  await release();
+});
+
+test('Azure handles a concurrent state blob create and status-only errors', async () => {
+  const fixture = azureFixture();
+  const container = fixture.location.serviceClient.getContainerClient('container');
+  const blob = container.getBlockBlobClient('state');
+  container.getBlockBlobClient = () => blob;
+  const getProperties = blob.getProperties;
+  let firstRead = true;
+  blob.getProperties = async (options) => {
+    if (firstRead) {
+      firstRead = false;
+      throw Object.assign(new Error('missing'), { status: 404 });
+    }
+    return getProperties(options);
+  };
+  const uploadData = blob.uploadData;
+  blob.uploadData = async (data, options) => {
+    if (options?.conditions?.ifNoneMatch) {
+      await uploadData(data, options);
+      throw Object.assign(new Error('created concurrently'), { status: 412 });
+    }
+    return uploadData(data, options);
+  };
+  const release = await acquireAzureStateLock(fixture.location, 'plan');
+  assert.ok(fixture.location.leaseId);
+  await release();
+
+  const statusOnlyNotFound = createAzureStateLocation({ storageAccountName: 'account', containerName: 'container', key: 'state' }, 'default');
+  statusOnlyNotFound.serviceClient = {
+    getContainerClient: () => ({
+      getBlockBlobClient: () => ({ downloadToBuffer: async () => { throw { status: 404 }; } }),
+    }),
+  };
+  assert.equal(await readAzureState(statusOnlyNotFound), undefined);
 });

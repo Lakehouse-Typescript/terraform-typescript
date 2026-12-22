@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +48,9 @@ test('reports missing initialization and version files', async (t) => {
   write(root, '.terraform-version', 'invalid\n');
   write(root, '.terraform/modules/terraform-sources.json', '{"terraform_source_bundle":1}');
   assert.deepEqual(await summaries(root), ['Invalid .terraform-version file', 'Failed to read file']);
+  const corruptBundle = fixture(t);
+  write(corruptBundle, '.terraform/modules/terraform-sources.json', '{ invalid');
+  assert.deepEqual(await summaries(corruptBundle), ['Failed to open source bundle']);
 });
 
 test('leaves deployment files for HCP Terraform to evaluate', async (t) => {
@@ -248,4 +251,187 @@ test('validates provider selections and checks installed package hashes', async 
   assert.deepEqual(await summaries(root), []);
   write(root, packageFile, 'changed');
   assert.deepEqual(await summaries(root), ['Failed to validate stack configuration']);
+});
+
+test('validates stack structure, duplicate declarations, and static source values', async (t) => {
+  const root = fixture(t, `
+mystery "unsupported" {}
+component {}
+component "bad name" {
+  source = var.source
+}
+component "duplicate" {
+  source = upper("./module")
+  extra = true
+  unsupported {}
+}
+component "duplicate" { source = "./module" }
+provider "terraform" "default" {
+  config {}
+  config {}
+  extra = true
+}
+provider "other" "default" {}
+provider "other" "default" {}
+required_providers { terraform = { source = "terraform.io/builtin/terraform" } }
+required_providers { terraform = { source = "terraform.io/builtin/terraform" } }
+variable "broken" { type = unsupported }
+output "missing" {
+  type = string
+}
+variable "bad_default" {
+  type = string
+  default = {}
+}
+removed { from = var.old }
+locals { value = "one" }
+locals {
+  value = "two"
+  unsupported {}
+}
+`);
+  const actual = await summaries(root);
+  for (const summary of [
+    'Unsupported block type',
+    'Invalid block labels',
+    'Invalid component name',
+    'Duplicate component declaration',
+    'Duplicate provider configuration',
+    'Unsupported argument',
+    'Duplicate config block',
+    'Duplicate provider requirements',
+    'Duplicate local value definition',
+    'Invalid type specification',
+    'Invalid default value for input variable',
+    'Missing required argument',
+    'Invalid \'from\' attribute',
+    'Variables not allowed',
+    'Function calls not allowed',
+    'Unsuitable value type',
+  ]) assert.ok(actual.includes(summary), `${summary}: ${JSON.stringify(actual)}`);
+});
+
+test('validates missing stack files, references, dependencies, and component inputs', async (t) => {
+  const root = fixture(t);
+  rmSync(join(root, 'main.tfcomponent.hcl'));
+  rmSync(join(root, 'main.tfdeploy.hcl'));
+  assert.deepEqual(await summaries(root), [
+    'Missing .tfcomponent.hcl or .tfcomponent.json files',
+    'Missing .tfdeploy.hcl or .tfdeploy.json files',
+  ]);
+
+  write(root, 'main.tfcomponent.hcl', `
+locals { present = "value" }
+variable "input" { type = string }
+component "app" {
+  source = "./module"
+  depends_on = [component.missing, var.input, local.present]
+}
+component "other" {
+  source = "./module"
+  depends_on = component.app
+}
+component "uses_app" {
+  source = "./module"
+  depends_on = [component.app]
+  inputs = { needed = var.input }
+}
+component "empty_input" {
+  source = "./module"
+  inputs = {}
+}
+component "grouped_dependency" {
+  source = "./module"
+  depends_on = (component.app)
+}
+component "invalid_dependency" {
+  source = "./module"
+  depends_on = [1]
+}
+output "bad_component" {
+  type = string
+  value = component.missing.output
+}
+output "bad_stack" {
+  type = string
+  value = stack.missing.output
+}
+output "bad_local" {
+  type = string
+  value = local.missing
+}
+output "indexed_local" {
+  type = string
+  value = local["absent"]
+}
+output "numeric_local" {
+  type = string
+  value = local[0]
+}
+`);
+  write(root, 'main.tfdeploy.hcl', 'deployment "dev" { inputs = {} }\n');
+  write(root, 'module/main.tf', 'variable "needed" { type = string }\n');
+  const actual = await summaries(root);
+  for (const summary of [
+    'Invalid depends_on target',
+    'Reference to undeclared component',
+    'Reference to undeclared stack',
+    'Reference to undeclared local value',
+    'Missing required inputs for component',
+  ]) assert.ok(actual.includes(summary), `${summary}: ${JSON.stringify(actual)}`);
+});
+
+test('reports version mismatches, inline providers, and stack source cycles', async (t) => {
+  const root = fixture(t, 'stack "child" { source = "./child" }\n');
+  write(root, '.terraform-version', '1.0.0\n');
+  write(root, 'child/main.tfcomponent.hcl', 'stack "root" { source = "../" }\n');
+  write(root, 'child/main.tfdeploy.hcl', 'deployment "dev" { inputs = {} }\n');
+  const actual = await summaries(root);
+  assert.ok(actual.includes('Terraform version mismatch'), JSON.stringify(actual));
+  assert.ok(actual.includes('Self-dependent items in configuration'), JSON.stringify(actual));
+
+  const providerRoot = fixture(t, 'component "app" { source = "./module" }\n');
+  write(providerRoot, 'module/main.tf', `
+provider "example" {}
+resource "example_item" "item" { name = "one" }
+`);
+  const providerDiagnostics = await summaries(providerRoot);
+  assert.ok(providerDiagnostics.includes('Inline provider configuration not allowed'), JSON.stringify(providerDiagnostics));
+});
+
+test('reuses validated stack interfaces and rejects recursive module sources', async (t) => {
+  const root = fixture(t, `
+stack "first" { source = "./child" }
+stack "second" { source = "./child" }
+`);
+  write(root, 'child/main.tfcomponent.hcl', `output "value" {
+  type = string
+  value = "ready"
+}
+`);
+  write(root, 'child/main.tfdeploy.hcl', 'deployment "dev" { inputs = {} }\n');
+  assert.deepEqual(await summaries(root), []);
+
+  const cycleRoot = fixture(t, 'component "app" { source = "./module" }\n');
+  write(cycleRoot, 'module/main.tf', 'module "again" { source = "./" }\n');
+  const diagnostics = await summaries(cycleRoot);
+  assert.ok(diagnostics.includes('Failed to load component configuration'), JSON.stringify(diagnostics));
+});
+
+test('reports stack configuration and component paths that cannot be read', async (t) => {
+  const root = fixture(t);
+  rmSync(join(root, 'main.tfcomponent.hcl'));
+  symlinkSync('main.tfcomponent.hcl', join(root, 'main.tfcomponent.hcl'));
+  const rootDiagnostics = await summaries(root);
+  assert.ok(rootDiagnostics.includes('Failed to load stack configuration'), JSON.stringify(rootDiagnostics));
+
+  const componentRoot = fixture(t, 'component "app" { source = "./loop" }\n');
+  symlinkSync('loop', join(componentRoot, 'loop'));
+  const componentDiagnostics = await summaries(componentRoot);
+  assert.ok(componentDiagnostics.includes('Failed to open configuration directory'), JSON.stringify(componentDiagnostics));
+
+  const cycleRoot = fixture(t, 'component "app" { source = "./module" }\n');
+  write(cycleRoot, 'module/main.tf', 'module "again" { source = "./" }\n');
+  const cycleDiagnostics = await summaries(cycleRoot);
+  assert.ok(cycleDiagnostics.includes('Failed to load component configuration'), JSON.stringify(cycleDiagnostics));
 });
