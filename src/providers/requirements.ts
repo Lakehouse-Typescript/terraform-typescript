@@ -23,6 +23,8 @@ interface TreeItem {
   readonly children?: readonly TreeItem[];
 }
 
+type TreeRoot = TreeItem & { readonly children: readonly TreeItem[] };
+
 export async function providersCommand(args: readonly string[] = []): Promise<number> {
   try {
     const options = parseProvidersOptions(args);
@@ -148,7 +150,7 @@ function parseProvidersOptions(args: readonly string[]): ProvidersOptions {
   };
 }
 
-function configurationTree(module: ModuleNode): TreeItem {
+function configurationTree(module: ModuleNode): TreeRoot {
   const declared = collectProviderRequirements(module.configuration);
   const requirements = groupRequirements(configurationUsesBuiltinTerraformProvider(module.configuration)
     ? [...declared, { localName: 'terraform', source: builtinTerraformProviderSource }] : declared);
@@ -175,9 +177,9 @@ function groupRequirements(requirements: readonly ProviderRequirement[]): string
     `provider[${source}]${constraints.size > 0 ? ` ${[...constraints].join(', ')}` : ''}`);
 }
 
-function renderTree(root: TreeItem): string {
+function renderTree(root: TreeRoot): string {
   const lines = ['.'];
-  appendTreeChildren(lines, root.children ?? [], '');
+  appendTreeChildren(lines, root.children, '');
   return lines.join('\n');
 }
 

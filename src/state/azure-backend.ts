@@ -5,29 +5,11 @@ import { resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
-import {
-  AzureCliCredential,
-  AzurePipelinesCredential,
-  ChainedTokenCredential,
-  ClientAssertionCredential,
-  ClientCertificateCredential,
-  ClientSecretCredential,
-  ManagedIdentityCredential,
-  WorkloadIdentityCredential,
-  type AccessToken,
-  type GetTokenOptions,
-  type TokenCredential,
-} from '@azure/identity';
-import {
-  BlobServiceClient,
-  StorageSharedKeyCredential,
-  type BlobClient,
-  type BlobRequestConditions,
-  type BlockBlobClient,
-  type Metadata,
-} from '@azure/storage-blob';
-import * as forge from 'node-forge';
+import type { AccessToken, GetTokenOptions, TokenCredential } from '@azure/identity';
+import type { BlobClient, BlobRequestConditions, BlobServiceClient, BlockBlobClient, Metadata } from '@azure/storage-blob';
+import forge from 'node-forge';
 import { azureStorageEndpoint, resolveAzureCloud, type AzureCloud } from './azure-cloud.js';
+import { loadBackendSdk } from './backend-sdk.js';
 
 const execFile = promisify(execFileCallback);
 const LOCK_METADATA_KEY = 'terraformlockid';
@@ -71,9 +53,9 @@ export interface AzureStateLocation {
   readonly workspace: string;
   readonly blobName: string;
   readonly displayName: string;
-  serviceClient?: BlobServiceClient;
+  serviceClient?: object;
   cloud?: Promise<AzureCloud>;
-  credential?: TokenCredential;
+  credential?: object;
   leaseId?: string;
 }
 
@@ -239,7 +221,10 @@ async function stateContainer(location: AzureStateLocation) {
 }
 
 async function ensureServiceClient(location: AzureStateLocation): Promise<BlobServiceClient> {
-  if (location.serviceClient) return location.serviceClient;
+  if (location.serviceClient) return location.serviceClient as BlobServiceClient;
+  const { BlobServiceClient, StorageSharedKeyCredential } = await loadBackendSdk(
+    'azurerm', '@azure/storage-blob', () => import('@azure/storage-blob'),
+  );
   const options = location.options;
   const cloud = await ensureCloud(location);
   const endpoint = options.lookupBlobEndpoint
@@ -247,21 +232,21 @@ async function ensureServiceClient(location: AzureStateLocation): Promise<BlobSe
     : azureStorageEndpoint(options.storageAccountName, cloud);
   if (options.accessKey) {
     location.serviceClient = new BlobServiceClient(endpoint, new StorageSharedKeyCredential(options.storageAccountName, options.accessKey));
-    return location.serviceClient;
+    return location.serviceClient as BlobServiceClient;
   }
   if (options.sasToken) {
     const separator = endpoint.includes('?') ? '&' : '?';
     location.serviceClient = new BlobServiceClient(`${endpoint}${separator}${options.sasToken.replace(/^\?/, '')}`);
-    return location.serviceClient;
+    return location.serviceClient as BlobServiceClient;
   }
   const credential = await ensureCredential(location, cloud);
   if (!options.useAzureAdAuth) {
     const key = await lookupStorageAccessKey(location, credential, cloud);
     location.serviceClient = new BlobServiceClient(endpoint, new StorageSharedKeyCredential(options.storageAccountName, key));
-    return location.serviceClient;
+    return location.serviceClient as BlobServiceClient;
   }
   location.serviceClient = new BlobServiceClient(endpoint, credential);
-  return location.serviceClient;
+  return location.serviceClient as BlobServiceClient;
 }
 
 async function ensureCloud(location: AzureStateLocation): Promise<AzureCloud> {
@@ -275,7 +260,11 @@ async function ensureCloud(location: AzureStateLocation): Promise<AzureCloud> {
 }
 
 async function ensureCredential(location: AzureStateLocation, cloud: AzureCloud): Promise<TokenCredential> {
-  if (location.credential) return location.credential;
+  if (location.credential) return location.credential as TokenCredential;
+  const {
+    AzureCliCredential, AzurePipelinesCredential, ChainedTokenCredential, ClientAssertionCredential,
+    ClientCertificateCredential, ClientSecretCredential, ManagedIdentityCredential, WorkloadIdentityCredential,
+  } = await loadBackendSdk('azurerm', '@azure/identity', () => import('@azure/identity'));
   const options = location.options;
   const tenantId = await optionFileValue(options.tenantId, options.clientIdFilePath);
   const clientId = await optionFileValue(options.clientId, options.clientIdFilePath);

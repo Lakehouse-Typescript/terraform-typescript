@@ -146,6 +146,14 @@ function mapNestedAttributeValue(
     for (const [name, child] of entries) if (!result.has(name)) result.set(name, child);
     return { ...objectValue(result, value.sensitiveMark ?? value.sensitive), type: value.type };
   };
+  if (current.type.kind === 'map') {
+    const currentEntries = current.value as ReadonlyMap<string, TerraformValue>;
+    const defaultEntries = defaults?.state === 'known' && (defaults.type.kind === 'map' || defaults.type.kind === 'object')
+      ? defaults.value as ReadonlyMap<string, TerraformValue>
+      : new Map<string, TerraformValue>();
+    const mapped = new Map([...currentEntries].map(([key, child]) => [key, mapObject(child, defaultEntries.get(key))]));
+    return { ...current, value: mapped };
+  }
   if (current.type.kind === 'tuple' || current.type.kind === 'list' || current.type.kind === 'set') {
     const defaultsArray = defaults?.state === 'known'
       && (defaults.type.kind === 'tuple' || defaults.type.kind === 'list' || defaults.type.kind === 'set')

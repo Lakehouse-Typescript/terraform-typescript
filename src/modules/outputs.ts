@@ -226,7 +226,9 @@ export function resolveLocalsAvailable(
     : new Map<string, TerraformValue>();
   for (const [name, value] of unresolved) currentLocals.set(name, value);
   const localScope = { ...scope, local: objectValue(currentLocals) };
-  const resolved = independent.size > 0 ? resolveLocals(independent, localScope, true) : new Map<string, TerraformValue>();
+  const resolved = independent.size > 0
+    ? resolveLocals(independent, localScope, true, currentLocals)
+    : currentLocals;
   return new Map([...unresolved, ...resolved]);
 }
 
@@ -336,7 +338,7 @@ export function orderModulesByInput(
   const pending = new Set(children.map((child) => child.name));
   const ordered: ModuleNode[] = [];
   while (pending.size > 0) {
-    const ready = [...pending].filter((name) => [...(dependencies.get(name) ?? [])].every((dependency) => !pending.has(dependency)));
+    const ready = [...pending].filter((name) => [...dependencies.get(name)!].every((dependency) => !pending.has(dependency)));
     if (ready.length === 0) throw new Error(`Module input dependency cycle includes ${JSON.stringify([...pending][0])}.`);
     for (const name of ready) {
       pending.delete(name);

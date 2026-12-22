@@ -51,7 +51,7 @@ export function decodeTerraformYaml(source: string): TerraformValue {
   if (syntaxError) throw new Error(syntaxError.message);
   if (document.contents === null) return nullValue();
 
-  return convertYamlNode(document.contents, document, new Set(), new Map());
+  return convertYamlNode(document.contents, document, new Set(), new Map(), source);
 }
 
 export function encodeTerraformYaml(value: TerraformValue): string {
@@ -136,6 +136,7 @@ function convertYamlNode(
   document: Document,
   active: Set<Node>,
   converted: Map<Node, TerraformValue>,
+  source: string,
 ): TerraformValue {
   if (isAlias(node)) {
     const target = node.resolve(document);
@@ -143,7 +144,7 @@ function convertYamlNode(
     if (active.has(target)) {
       throw new Error(`cannot refer to anchor ${JSON.stringify(node.source)} from inside its own definition`);
     }
-    return convertYamlNode(target, document, active, converted);
+    return convertYamlNode(target, document, active, converted, source);
   }
   const previous = converted.get(node);
   if (previous) return previous;
@@ -152,12 +153,12 @@ function convertYamlNode(
   active.add(node);
   try {
     let result: TerraformValue;
-    if (isScalar(node)) result = convertYamlScalar(node);
+    if (isScalar(node)) result = convertYamlScalar(node, source);
     else if (isSeq(node)) {
       if (node.tag && node.tag !== yamlTags.seq) throw new Error(`can't interpret sequence as ${node.tag}`);
-      result = tupleValue(node.items.map((item) => convertYamlNode(item as Node, document, active, converted)));
+      result = tupleValue(node.items.map((item) => convertYamlNode(item as Node, document, active, converted, source)));
     }
-    else if (isMap(node)) result = convertYamlMap(node, document, active, converted);
+    else if (isMap(node)) result = convertYamlMap(node, document, active, converted, source);
     else throw new Error('unsupported YAML node');
     converted.set(node, result);
     return result;
@@ -171,6 +172,7 @@ function convertYamlMap(
   document: Document,
   active: Set<Node>,
   converted: Map<Node, TerraformValue>,
+  source: string,
 ): TerraformValue {
   if (node.tag && node.tag !== yamlTags.map) throw new Error(`can't interpret mapping as ${node.tag}`);
   const entries = new Map<string, TerraformValue>();
@@ -178,14 +180,14 @@ function convertYamlMap(
     const keyNode = pair.key;
     const valueNode = pair.value;
     if (isYamlMergeKey(keyNode)) {
-      mergeYamlMap(entries, valueNode ? convertYamlNode(valueNode as Node, document, active, converted) : nullValue());
+      mergeYamlMap(entries, valueNode ? convertYamlNode(valueNode as Node, document, active, converted, source) : nullValue());
       continue;
     }
     if (!isScalar(keyNode)) throw new Error('only strings are allowed as mapping keys');
-    const keyValue = convertYamlScalar(keyNode);
+    const keyValue = convertYamlScalar(keyNode, source);
     if (keyValue.state === 'null') throw new Error('mapping key cannot be null');
     const key = terraformYamlKey(keyValue);
-    entries.set(key, valueNode ? convertYamlNode(valueNode as Node, document, active, converted) : nullValue());
+    entries.set(key, valueNode ? convertYamlNode(valueNode as Node, document, active, converted, source) : nullValue());
   }
   return objectValue(entries);
 }
@@ -199,8 +201,8 @@ function mergeYamlMap(target: Map<string, TerraformValue>, value: TerraformValue
   throw new Error(`cannot merge ${value.type.kind} into mapping`);
 }
 
-function convertYamlScalar(node: import('yaml').Scalar): TerraformValue {
-  const raw = node.source ?? (typeof node.value === 'string' ? node.value : '');
+function convertYamlScalar(node: import('yaml').Scalar, source: string): TerraformValue {
+  const raw = normalizeYamlBlockBreakIndent(node.source ?? (typeof node.value === 'string' ? node.value : ''), node, source);
   const tag = node.tag;
   const scalarTags: readonly string[] = [
     yamlTags.str, yamlTags.binary, yamlTags.bool, yamlTags.int, yamlTags.float, yamlTags.null, yamlTags.timestamp,
@@ -225,12 +227,12 @@ function convertYamlScalar(node: import('yaml').Scalar): TerraformValue {
     if (nullScalars.has(raw)) return nullValue();
     if (trueScalars.has(raw)) return booleanValue(true);
     if (falseScalars.has(raw)) return booleanValue(false);
-    if (['.inf', '.Inf', '.INF', '+.inf', '+.Inf', '+.INF', '-.inf', '-.Inf', '-.INF'].includes(raw)) {
+    if (tag !== yamlTags.float && ['.inf', '.Inf', '.INF', '+.inf', '+.Inf', '+.INF', '-.inf', '-.Inf', '-.INF'].includes(raw)) {
       return numberValue(raw.startsWith('-') ? '-Inf' : '+Inf');
     }
     if (!tag && ['.nan', '.NaN', '.NAN'].includes(raw)) throw new Error('floating point NaN is not supported');
     if (/^[0-9+-]/u.test(raw)) {
-      if (!tag || tag === yamlTags.timestamp) {
+      if (!tag) {
         const timestamp = terraformYamlTimestamp(raw);
         if (timestamp) return stringValue(timestamp);
       }
@@ -253,6 +255,25 @@ function convertYamlScalar(node: import('yaml').Scalar): TerraformValue {
     return stringValue(timestamp);
   }
   return stringValue(raw);
+}
+
+function normalizeYamlBlockBreakIndent(raw: string, node: import('yaml').Scalar, source: string): string {
+  if ((node.type !== Scalar.BLOCK_LITERAL && node.type !== Scalar.BLOCK_FOLDED) || !node.range) return raw;
+  const blockSource = source.slice(node.range[0], node.range[1]);
+  const firstLineBreak = blockSource.match(/\r\n|\r|\n/u);
+  if (!firstLineBreak || firstLineBreak.index === undefined) return raw;
+  const content = blockSource.slice(firstLineBreak.index + firstLineBreak[0].length);
+  const indentation = content.split(/\r\n|\r|\n/u)
+    .filter((line) => line.length > 0 && line.trim().length > 0)
+    .map((line) => /^ */u.exec(line)?.[0].length ?? 0);
+  if (!indentation.length) return raw;
+  const width = Math.min(...indentation);
+  if (!width) return raw;
+  return raw.replace(/([\u2028\u2029]) +/gu, (separatorAndSpaces) => {
+    const separator = separatorAndSpaces[0]!;
+    const spaces = separatorAndSpaces.slice(1);
+    return separator + spaces.slice(Math.min(width, spaces.length));
+  });
 }
 
 function parseYamlNumber(raw: string, tag: string | undefined): TerraformValue {

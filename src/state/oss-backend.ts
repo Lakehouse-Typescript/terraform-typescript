@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type OSS from 'ali-oss';
 import type * as TableStore from 'tablestore';
 import type { CredentialsProvider } from '@alicloud/credentials';
+import { loadBackendSdk } from './backend-sdk.js';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { cloudBoolean, cloudRecord, cloudStateKey, cloudStatePath, cloudString, cloudWorkspaceNames, type CloudStatePath } from './cloud-state-path.js';
 import { emptyStateSource } from './statefile.js';
@@ -21,7 +22,7 @@ interface OssSettings extends CloudStatePath {
   readonly instance: string;
   readonly encrypt: boolean;
   readonly acl: string;
-  clients?: Promise<OssClients>;
+  clients?: unknown;
 }
 
 interface OssClients {
@@ -228,14 +229,17 @@ async function getClients(settings: OssSettings): Promise<OssClients> {
     delete settings.clients;
     throw error;
   });
-  const clients = await settings.clients;
+  const clients = await (settings.clients as Promise<OssClients>);
   await clients.refreshTable?.();
   return clients;
 }
 
 async function createClients(settings: OssSettings): Promise<OssClients> {
   const [{ default: Oss }, credentials, tableModule, { getProxyForUrl }, { HttpsProxyAgent }] = await Promise.all([
-    import('ali-oss'), import('@alicloud/credentials'), import('tablestore'), import('proxy-from-env'), import('https-proxy-agent'),
+    loadBackendSdk('oss', 'ali-oss', () => import('ali-oss')),
+    loadBackendSdk('oss', '@alicloud/credentials', () => import('@alicloud/credentials')),
+    loadBackendSdk('oss', 'tablestore', () => import('tablestore')),
+    import('proxy-from-env'), import('https-proxy-agent'),
   ]);
   const values = settings.values;
   const text = (name: string, ...environment: string[]): string => cloudString(values, name, environment);

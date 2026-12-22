@@ -682,6 +682,7 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
         detail.plan.provider_ephemeral_operations ?? [],
         detail.plan.condition_operations ?? [],
         childCall.scope,
+        detail.plan.no_op_addresses ?? [],
       ));
       const moduleDependencies = dependencyBlocks.flatMap((block) => moduleOperationDependencies(
         block,
@@ -888,7 +889,7 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
     const dependencies = block ? blockResourceDependencies(
       block, localExpressionsByModule.get(providerModule ?? '') ?? new Map(), providerModule,
       providerOperations, providerDataOperations, terraformDataOperations, providerEphemeralOperations,
-      conditionOperations, moduleScopeValues(operation.provider_config_scope) ?? {},
+      conditionOperations, moduleScopeValues(operation.provider_config_scope) ?? {}, noOpAddresses,
     ) : [];
     return { ...operation, dependencies: uniqueStrings([...operation.dependencies, ...dependencies]) };
   });
@@ -1295,6 +1296,7 @@ function blockResourceDependencies(
   ephemeralResources: readonly ProviderEphemeralOperation[],
   conditions: readonly ConditionOnlyOperation[],
   scope: Readonly<Record<string, TerraformValue>>,
+  noOpAddresses: readonly string[],
 ): string[] {
   const resourceAddresses = new Map<string, string[]>();
   const dataAddresses = new Map<string, string[]>();
@@ -1326,6 +1328,17 @@ function blockResourceDependencies(
       `${operation.type_name}.${operation.ephemeral_name}`,
       providerEphemeralAddress(operation),
     );
+  }
+  for (const address of noOpAddresses) {
+    const details = stateAddressDetails(address);
+    if (details.module !== moduleAddress) continue;
+    const addresses = details.mode === 'data'
+      ? dataAddresses
+      : details.type === 'terraform_data' ? builtinAddresses : resourceAddresses;
+    const key = details.mode === 'data'
+      ? `data.${details.type}.${details.name}`
+      : details.type === 'terraform_data' ? `terraform_data.${details.name}` : `${details.type}.${details.name}`;
+    add(addresses, key, address);
   }
   const dependencies = new Set<string>();
   const seenLocals = new Set<string>();

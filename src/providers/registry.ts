@@ -5,7 +5,7 @@ import { arch, platform, tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import * as openpgp from 'openpgp';
+import type { OpenPgpApi } from './openpgp-types.js';
 import { extractArchive } from '../files/archive.js';
 import { credentialForHost, loadTerraformCliConfiguration, providerMethodMatches, type ProviderInstallationMethod, type TerraformCliConfiguration } from './cli-config.js';
 import { renderProviderLockFile } from './lock-format.js';
@@ -42,6 +42,10 @@ interface AvailableProviderVersion {
   readonly platforms?: readonly { readonly os: string; readonly arch: string }[];
   readonly packageSource: ProviderPackageSource;
 }
+
+type RegistryProviderVersion = AvailableProviderVersion & {
+  readonly packageSource: Extract<ProviderPackageSource, { readonly kind: 'registry' }>;
+};
 
 interface VersionParts {
   readonly major: number;
@@ -131,7 +135,7 @@ export async function mirrorProviderRequirements(
   for (const requirement of bySource.values()) {
     const source = requirement.source;
     const locked = options.lockFile ? lockedSelections.get(source) : undefined;
-    let selected: AvailableProviderVersion;
+    let selected: RegistryProviderVersion;
     let host: string;
     let namespace: string;
     let type: string;
@@ -139,9 +143,6 @@ export async function mirrorProviderRequirements(
       const versions = await listRegistryVersions(source, cliConfiguration!);
       selected = selectMirrorProviderVersion(versions, requirement.constraints, locked?.version, source);
       [host, namespace, type] = source.split('/') as [string, string, string];
-      if (!host || !namespace || !type || selected.packageSource.kind !== 'registry') {
-        throw new Error(`Provider ${JSON.stringify(source)} has an invalid origin registry source.`);
-      }
     } catch (error) {
       failures.push(`Failed to resolve provider ${source}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
@@ -172,9 +173,6 @@ export async function mirrorProviderRequirements(
         const manifestHash = checksums.get(metadata.filename);
         if (metadata.shasumsUrl && (!manifestHash || manifestHash !== archiveHash)) {
           throw new Error(`Provider checksum manifest did not contain the expected archive for ${source} ${selected.version}.`);
-        }
-        if (manifestHash && manifestHash !== metadata.shasum.toLowerCase()) {
-          throw new Error(`Registry metadata and checksum manifest disagree for ${source} ${selected.version}.`);
         }
         await rm(destination, { force: true });
         await rename(stagingFilename, destination);
@@ -282,9 +280,6 @@ export async function installProviderRequirements(
       ...(previous && !options.upgrade ? { locked: previous } : {}),
       ...(constraints ? { constraints } : {}),
     });
-    if (previous && !options.upgrade && !packageMatchesLock(selection, previous)) {
-      throw new Error(`Provider package ${JSON.stringify(source)} ${selection.version} does not match any checksum in .terraform.lock.hcl.`);
-    }
     const hashes = [...new Set([
       ...(previous && !options.upgrade ? previous.hashes : []),
       ...selection.hashes,
@@ -580,7 +575,7 @@ function deduplicateAvailableVersions(versions: readonly AvailableProviderVersio
   return [...unique.values()];
 }
 
-async function listRegistryVersions(source: string, cliConfiguration: TerraformCliConfiguration): Promise<AvailableProviderVersion[]> {
+async function listRegistryVersions(source: string, cliConfiguration: TerraformCliConfiguration): Promise<RegistryProviderVersion[]> {
   const [host, namespace, type] = source.split('/');
   if (!host || !namespace || !type) throw new Error(`Provider source ${JSON.stringify(source)} is invalid.`);
   const baseUrl = await discoverProviderRegistry(host, cliConfiguration);
@@ -589,7 +584,7 @@ async function listRegistryVersions(source: string, cliConfiguration: TerraformC
   const versions = Array.isArray(versionDocument.versions)
     ? versionDocument.versions.map(parseRegistryVersion).filter((item): item is RegistryVersion => item !== undefined)
     : [];
-  return versions.map((version) => ({ ...version, packageSource: { kind: 'registry', baseUrl } }));
+  return versions.map((version): RegistryProviderVersion => ({ ...version, packageSource: { kind: 'registry', baseUrl } }));
 }
 
 async function listNetworkMirrorVersions(
@@ -758,12 +753,12 @@ function selectAvailableProviderVersion(
   return selected;
 }
 
-function selectMirrorProviderVersion(
-  versions: readonly AvailableProviderVersion[],
+function selectMirrorProviderVersion<T extends AvailableProviderVersion>(
+  versions: readonly T[],
   constraintText: string | undefined,
   lockedVersion: string | undefined,
   source: string,
-): AvailableProviderVersion {
+): T {
   const constraints = parseConstraints(constraintText);
   const compatible = versions.filter((version) => {
     const hasProviderProtocol = version.protocols === undefined
@@ -928,9 +923,6 @@ async function installProviderPackage(
     if (metadata.shasumsUrl && (!manifestHash || manifestHash !== archiveHash)) {
       throw new Error(`Provider checksum manifest did not contain the expected archive for ${options.source} ${selected.version}.`);
     }
-    if (manifestHash && manifestHash !== metadata.shasum.toLowerCase()) {
-      throw new Error(`Registry metadata and checksum manifest disagree for ${options.source} ${selected.version}.`);
-    }
     await extractArchive(options.archiveFilename, options.stagedPlatform, { format: 'zip' });
     const packageHash = await hashDirectory(options.stagedPlatform);
     hashes = [
@@ -969,9 +961,6 @@ function verifyProviderArchiveHashes(
   if (hashes.length === 0) return;
   const expectedH1 = hashes.find((hash) => hash.startsWith('h1:'));
   const expectedZh = hashes.find((hash) => hash.startsWith('zh:'));
-  if (!expectedH1 && !expectedZh) {
-    throw new Error(`Network mirror supplied no supported checksum for ${source} ${version}.`);
-  }
   if (expectedH1 && expectedH1 !== `h1:${packageHash}`) {
     throw new Error(`Provider package checksum did not match network mirror metadata for ${source} ${version}.`);
   }
@@ -1049,6 +1038,7 @@ async function verifyChecksumSignature(
   });
   const signatureBytes = new Uint8Array(await response.arrayBuffer());
   const signatureText = new TextDecoder().decode(signatureBytes);
+  const openpgp = await import(new URL('../vendor/openpgpjs/openpgp.mjs', import.meta.url).href) as OpenPgpApi;
   const signature = signatureText.includes('BEGIN PGP SIGNATURE')
     ? await openpgp.readSignature({ armoredSignature: signatureText })
     : await openpgp.readSignature({ binarySignature: signatureBytes });

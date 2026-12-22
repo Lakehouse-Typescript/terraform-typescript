@@ -9,6 +9,7 @@ import type { ObjectStorageClient } from 'oci-objectstorage';
 import type { AuthenticationDetailsProvider } from 'oci-common';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { emptyStateSource } from './statefile.js';
+import { loadBackendSdk } from './backend-sdk.js';
 
 interface OciSettings {
   readonly bucket: string;
@@ -18,7 +19,7 @@ interface OciSettings {
   readonly values: Readonly<Record<string, unknown>>;
   readonly rootDirectory: string;
   readonly encryption: { readonly kms?: string; readonly key?: string; readonly sha256?: string; readonly algorithm?: string };
-  client?: Promise<ObjectStorageClient>;
+  client?: unknown;
 }
 
 export interface OciStateLocation {
@@ -235,12 +236,12 @@ function getClient(settings: OciSettings): Promise<ObjectStorageClient> {
     delete settings.client;
     throw error;
   });
-  return settings.client;
+  return settings.client as Promise<ObjectStorageClient>;
 }
 
 async function createClient(settings: OciSettings): Promise<ObjectStorageClient> {
-  const common = await import('oci-common');
-  const { ObjectStorageClient } = await import('oci-objectstorage');
+  const common = await loadBackendSdk('oci', 'oci-common', () => import('oci-common'));
+  const { ObjectStorageClient } = await loadBackendSdk('oci', 'oci-objectstorage', () => import('oci-objectstorage'));
   const { HttpsProxyAgent } = await import('https-proxy-agent');
   const { getProxyForUrl } = await import('proxy-from-env');
   const text = (name: string): string => {

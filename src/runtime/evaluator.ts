@@ -1201,6 +1201,7 @@ function setProductReturnType(types: readonly TerraformType[]): { readonly kind:
   const elementTypes = types.map((type) => {
     if (type.kind === 'list' || type.kind === 'set') return type.elementType;
     if (type.kind === 'tuple') return commonTypeOf(type.elements);
+    if (type.kind === 'dynamic') return dynamicType;
     throw new Error('Function setproduct requires a set, list, or tuple for each argument.');
   });
   const tupleType: TerraformType = { kind: 'tuple', elements: elementTypes };
@@ -1430,24 +1431,18 @@ function deferredImpureFunctionResult(
 }
 
 function unknownFunctionType(name: string): TerraformType {
-  if (name === 'templatefile') return dynamicType;
   if (['index', 'length', 'abs', 'ceil', 'floor', 'log', 'max', 'min', 'parseint', 'pow', 'signum', 'sum', 'tonumber'].includes(name)) return { kind: 'number' };
-  if (['alltrue', 'anytrue', 'contains', 'endswith', 'issensitive', 'startswith', 'strcontains', 'tobool'].includes(name)) return { kind: 'bool' };
+  if (['contains', 'endswith', 'issensitive', 'startswith', 'strcontains', 'tobool'].includes(name)) return { kind: 'bool' };
   if (name === 'cidrsubnets') return { kind: 'list', elementType: { kind: 'string' } };
   if (name === 'formatlist') return { kind: 'list', elementType: { kind: 'string' } };
-  if (name === 'matchkeys') return { kind: 'list', elementType: dynamicType };
   if (name === 'transpose') return { kind: 'map', elementType: { kind: 'list', elementType: { kind: 'string' } } };
   if (name === 'chunklist' || name === 'coalescelist' || name === 'regexall' || name === 'slice') return { kind: 'list', elementType: dynamicType };
-  if (name === 'tolist') return { kind: 'list', elementType: dynamicType };
-  if (name === 'toset') return { kind: 'set', elementType: dynamicType };
-  if (name === 'tomap') return { kind: 'map', elementType: dynamicType };
   if (['setintersection', 'setsubtract', 'setunion'].includes(name)) return { kind: 'set', elementType: dynamicType };
   if (['abspath', 'basename', 'base64decode', 'base64encode', 'base64gzip', 'base64sha256', 'base64sha512', 'bcrypt', 'cidrhost', 'cidrnetmask', 'cidrsubnet', 'chomp', 'dirname', 'file', 'filebase64', 'filebase64sha256', 'filebase64sha512', 'filemd5', 'filesha1', 'filesha256', 'filesha512', 'format', 'formatdate', 'indent', 'join', 'jsonencode', 'lower', 'md5', 'pathexpand', 'plantimestamp', 'replace', 'rsadecrypt', 'sha1', 'sha256', 'sha512', 'strrev', 'substr', 'templatestring', 'textdecodebase64', 'textencodebase64', 'timeadd', 'timestamp', 'title', 'tostring', 'trim', 'trimprefix', 'trimsuffix', 'trimspace', 'upper', 'urlencode', 'uuid', 'uuidv5'].includes(name)) return { kind: 'string' };
-  if (name === 'yamlencode') return { kind: 'string' };
   if (name === 'fileexists') return { kind: 'bool' };
   if (name === 'fileset') return { kind: 'set', elementType: { kind: 'string' } };
   if (name === 'timecmp') return { kind: 'number' };
-  if (name === 'keys') return { kind: 'list', elementType: { kind: 'string' } };
+  if (name === 'keys' || name === 'sort') return { kind: 'list', elementType: { kind: 'string' } };
   if (name === 'values') return { kind: 'list', elementType: dynamicType };
   return dynamicType;
 }
@@ -1562,14 +1557,15 @@ function unknownFunctionResult(
     if (expected !== undefined && args.length !== expected) {
       throw new EvaluationError(`Function ${name} requires exactly ${expected} arguments.`, call.range);
     }
-    if (expected === undefined && args.length < 1) {
-      throw new EvaluationError('Function cidrsubnets requires at least one argument.', call.range);
-    }
     return unknownValue(unknownFunctionType(name), args.some((argument) => argument.sensitive));
   }
   if (name === 'setproduct') {
     try {
-      return unknownValue(setProductReturnType(args.map((argument) => argument.type)), args.some((argument) => argument.sensitive));
+      const types = args.map((argument) => argument.type);
+      const resultType = setProductReturnType(types);
+      const type = types.some((type) => type.kind === 'dynamic') && !types.some((type) => type.kind === 'set')
+        ? dynamicType : resultType;
+      return unknownValue(type, args.some((argument) => argument.sensitive));
     } catch (error) {
       throw new EvaluationError(error instanceof Error ? error.message : String(error), call.range);
     }
@@ -1696,7 +1692,7 @@ function unknownFunctionResult(
           return withSensitive(selected, isSensitiveMark(first) || key.sensitive || isSensitiveMark(selected));
         }
         if (defaultValue) return withSensitive(defaultValue, key.sensitive || isSensitiveMark(defaultValue));
-        throw new EvaluationError(`Key ${JSON.stringify(knownKey)} does not exist.`, call.range);
+        return undefined;
       }
       if (first.type.kind === 'map') {
         candidates = [first.type.elementType];
@@ -1770,7 +1766,6 @@ function unknownFunctionResult(
         : undefined;
     }
     case 'coalescelist': {
-      if (args.length === 0) throw new EvaluationError('Function coalescelist requires at least one argument.', call.range);
       let selectionSensitive = false;
       let selectionEphemeral = false;
       for (const argument of args) {
@@ -1797,7 +1792,7 @@ function unknownFunctionResult(
         selectionSensitive ||= isSensitiveMark(argument);
         selectionEphemeral ||= containsEphemeralValue(argument);
       }
-      throw new EvaluationError('Function coalescelist has no non-null arguments.', call.range);
+      return undefined;
     }
     case 'tolist':
     case 'toset': {
@@ -2593,14 +2588,6 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     let selectionSensitive = false;
     let selectionEphemeral = false;
     for (const [index, item] of args.entries()) {
-      if (item.state === 'null') {
-        selectionSensitive ||= isSensitiveMark(item);
-        selectionEphemeral ||= containsEphemeralValue(item);
-        continue;
-      }
-      if (item.type.kind !== 'list' && item.type.kind !== 'tuple') {
-        throw new Error('Function coalescelist arguments must be lists or tuples.');
-      }
       const values = argSequence(args, index, call);
       if (values.length === 0) {
         selectionSensitive ||= isSensitiveMark(item);
@@ -3091,6 +3078,9 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     requireArity(args, 1);
     const input = convertValueToType(args[0]!, { kind: 'list', elementType: { kind: 'string' } });
     const values = [...asSequence(input, call)];
+    if (values.some((item) => item.state === 'unknown')) {
+      return unknownValue({ kind: 'list', elementType: { kind: 'string' } }, input.sensitive);
+    }
     if (values.some((item) => item.state === 'null')) throw new Error('The given list must not contain null strings.');
     values.sort((left, right) =>
       Buffer.compare(Buffer.from(left.value as string), Buffer.from(right.value as string)));

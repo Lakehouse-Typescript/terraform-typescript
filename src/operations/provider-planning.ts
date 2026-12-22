@@ -60,7 +60,7 @@ import { markProviderSensitiveValues, normalizeProviderStateValue, parseProvider
 import { assertNoWriteOnlyValues, stripWriteOnlyValues } from '../providers/write-only.js';
 import { parseHclJson, type JsonObject, type JsonValue } from '../hcl/json.js';
 import { applySensitiveAttributePaths, serializedSensitiveAttributePaths } from '../state/sensitive-attributes.js';
-import { evaluateExpression, EvaluationError } from '../runtime/evaluator.js';
+import { evaluateExpression } from '../runtime/evaluator.js';
 import { parentTerraformModuleAddress, parseTerraformProviderAddress, terraformModuleName } from '../modules/address.js';
 import { applyProviderMockValues, providerMockKey, providerMockOperation, type ProviderMockConfiguration, type ProviderMockOperation } from './provider-mocks.js';
 import { readRemoteState, REMOTE_STATE_SCHEMA } from './remote-state.js';
@@ -555,9 +555,6 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
       throw new Error(`Provider configuration ${JSON.stringify(`${localName}${alias ? `.${alias}` : ''}`)} is not available to module ${JSON.stringify(options.moduleAddress)}.`);
     }
     const source = sourceOverride ?? inherited?.source ?? sourceByLocalName.get(localName) ?? `registry.terraform.io/hashicorp/${localName}`;
-    if (inherited && inherited.source !== source) {
-      throw new Error(`Provider configuration ${JSON.stringify(`${localName}${alias ? `.${alias}` : ''}`)} uses a different provider source than the module requirement.`);
-    }
     const runtimeLocalName = inherited?.localName ?? localName;
     const runtimeAlias = inherited?.alias ?? alias;
     const testProviderMapping = options.testProviderMappings?.find((mapping) =>
@@ -867,11 +864,6 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
           const response = await openProviderEphemeralResource(runtime.connection, resource.type, configWire);
           throwProviderDiagnostics(response.diagnostics, runtime.source, instanceResource.fullAddress);
           if (!hasDeferredResult(response.deferred)) {
-            const resultWire = dynamicMessage(response.result, `Provider returned no result for ${instanceResource.fullAddress}.`);
-            result = withEphemeral(markSchemaSensitive(decodeDynamicValue(resultWire, schema.valueType), schema), true);
-            if (result.state !== 'known' || containsUnknownValue(result)) {
-              throw new Error(`Provider ${runtime.source} returned an incomplete value for ${instanceResource.fullAddress}.`);
-            }
             ephemeralLeases.push(new ProviderEphemeralLease(
               runtime.connection,
               resource.type,
@@ -879,6 +871,11 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
               bytes(response.private),
               response.renew_at,
             ));
+            const resultWire = dynamicMessage(response.result, `Provider returned no result for ${instanceResource.fullAddress}.`);
+            result = withEphemeral(markSchemaSensitive(decodeDynamicValue(resultWire, schema.valueType), schema), true);
+            if (result.state !== 'known' || containsUnknownValue(result)) {
+              throw new Error(`Provider ${runtime.source} returned an incomplete value for ${instanceResource.fullAddress}.`);
+            }
           }
         }
         checkConditions(conditions.postconditions, 'ephemeral', 'postcondition', expanded.scope, 'plan', result, conditionDiagnostics);
@@ -1383,6 +1380,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                   instanceAddress, resource.block, instanceScope, priorValue,
                   resolveInstanceDependencies(dependenciesFor(resource, orderedResources, dataSourceBlocks), resourceInstanceAddresses, dataInstanceAddresses, options.moduleAddress),
                   options.moduleAddress,
+                  localExpressions,
                 ));
               }
               return;
@@ -1725,6 +1723,9 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
       }
       const plannedWire = dynamicMessage(response.planned_state, `Provider returned no planned state for ${address}.`);
       const plannedValue = decodeDynamicValue(plannedWire, resourceSchema.valueType);
+      if (plannedValue.state !== 'null') {
+        throw new PlanningError(`Provider ${source} returned a non-null destroy plan for ${address}.`);
+      }
       const action = resourceAction(prior.value, plannedValue, response.requires_replace);
       if (action === 'no-op') continue;
       triggerChanges.set(providerInstanceAddress(`${stateEntry.resource.type}.${stateEntry.resource.name}`, instanceKey), {
@@ -2331,7 +2332,7 @@ function providerBlockAlias(block: Block): string | undefined {
   if (!aliasExpression) return undefined;
   if (aliasExpression.kind !== 'attribute' || aliasExpression.value.kind !== 'literal'
     || aliasExpression.value.literalType !== 'string') {
-    throw new Error(`Provider ${JSON.stringify(block.labels[0] ?? '')} alias must be a string literal.`);
+    throw new Error(`Provider ${JSON.stringify(block.labels[0])} alias must be a string literal.`);
   }
   return String(aliasExpression.value.value);
 }
@@ -3625,16 +3626,6 @@ function hasDynamicProtocolValue(value: unknown): boolean {
   return hasBytes(recordField(value, 'msgpack')) || hasBytes(recordField(value, 'json'));
 }
 
-function addressMatchesStateInstance(address: string, candidate: string): boolean {
-  const expected = stateAddressDetails(address);
-  const actual = stateAddressDetails(candidate);
-  return expected.module === actual.module
-    && expected.mode === actual.mode
-    && expected.type === actual.type
-    && expected.name === actual.name
-    && (!expected.indexKey || candidate === address);
-}
-
 function migrateNullResourceInstance(instance: StateInstanceV4, block: Block): JsonObject {
   const attributes = instance.attributes;
   const id = attributes?.kind === 'object' ? property(attributes, 'id') : undefined;
@@ -3709,13 +3700,4 @@ function removeJsonProperty(object: JsonObject, name: string): JsonObject {
 
 function providerAddressForRuntime(runtime: ProviderRuntime): string {
   return `${runtime.providerModuleAddress ? `${runtime.providerModuleAddress}.` : ''}provider[${JSON.stringify(runtime.source)}]${runtime.alias ? `.${runtime.alias}` : ''}`;
-}
-
-function evaluateOutputExpression(expression: Expression, scope: Record<string, TerraformValue>): TerraformValue {
-  try {
-    return evaluateExpression(expression, { scope });
-  } catch (error) {
-    if (error instanceof EvaluationError) throw new Error(error.message, { cause: error });
-    throw error;
-  }
 }

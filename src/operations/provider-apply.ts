@@ -434,7 +434,9 @@ async function applyProviderExecutionPlanInRuntime(
       operation.sensitive_paths,
     );
     assertNoWriteOnlyValues(value, resourceSchema, providerResourceAddress(operation));
-    assertFinalPlanConsistency(plannedValue, value, `${operation.type_name}.${operation.resource_name}`);
+    if (plannedValue.state !== 'null') {
+      assertFinalPlanConsistency(plannedValue, value, `${operation.type_name}.${operation.resource_name}`);
+    }
     assertWhollyKnown(value, `${operation.type_name}.${operation.resource_name}`);
     const privateState = bytes(response.private);
     const identitySchema = runtime.schema.resourceIdentities.get(operation.type_name);
@@ -2039,7 +2041,11 @@ function assertNoWriteOnlyAttribute(
   if (!attribute.nestedAttributes || value.state !== 'known') return;
   const visit = (child: TerraformValue, itemPath: string): void => {
     if (child.state !== 'known') return;
-    if (child.type.kind === 'object' || child.type.kind === 'map') {
+    if (child.type.kind === 'map' && attribute.nestedMode === 'map') {
+      for (const [name, item] of child.value as ReadonlyMap<string, TerraformValue>) {
+        visit(item, itemPath + '.' + name);
+      }
+    } else if (child.type.kind === 'object' || child.type.kind === 'map') {
       const values = child.value as ReadonlyMap<string, TerraformValue>;
       for (const [name, nestedAttribute] of attribute.nestedAttributes!) {
         const nestedValue = values.get(name);
@@ -2198,16 +2204,16 @@ function stateInstanceMatches(instance: JsonValue, key?: InstanceKey): boolean {
   return indexKey?.kind === 'number' && Number(indexKey.raw) === key.value;
 }
 
-function addIndexKey(instance: JsonValue, key?: InstanceKey, range?: JsonObject['range']): JsonValue {
+function addIndexKey(instance: JsonValue, key: InstanceKey | undefined, range: JsonObject['range']): JsonValue {
   if (!key || instance.kind !== 'object') return instance;
   const indexKey: JsonValue = key.kind === 'number'
-    ? { kind: 'number', raw: String(key.value), range: range ?? instance.range }
-    : { kind: 'string', value: key.value, range: range ?? instance.range };
+    ? { kind: 'number', raw: String(key.value), range }
+    : { kind: 'string', value: key.value, range };
   return {
     ...instance,
     properties: [
       ...instance.properties.filter((entry) => entry.key !== 'index_key'),
-      { key: 'index_key', value: indexKey, range: range ?? instance.range },
+      { key: 'index_key', value: indexKey, range },
     ],
   };
 }
@@ -2398,6 +2404,14 @@ function parseInstanceSegment(segment: string): { name: string; key?: InstanceKe
 }
 
 function updateIndexedValue(current: TerraformValue | undefined, key: InstanceKey, value: TerraformValue | null): TerraformValue | undefined {
+  if (key.kind === 'number' && current?.state === 'known' && current.type.kind === 'object') {
+    const entries = new Map(current.value as ReadonlyMap<string, TerraformValue>);
+    const index = String(key.value);
+    if (!entries.has(index)) return current;
+    if (value === null) entries.delete(index);
+    else entries.set(index, value);
+    return withEphemeral(objectValue(entries, isSensitiveMark(current)), current.ephemeral === true);
+  }
   if (key.kind === 'string') {
     const entries = current?.state === 'known' && (current.type.kind === 'map' || current.type.kind === 'object')
       ? new Map(current.value as ReadonlyMap<string, TerraformValue>)

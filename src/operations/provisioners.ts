@@ -1062,6 +1062,7 @@ async function socks5Connect(
     const greeting = await reader.readExactly(2);
     if (greeting[0] !== 5) throw new Error('The SOCKS5 proxy returned an invalid greeting.');
     if (greeting[1] === 2) {
+      if (!hasCredentials) throw new Error('The SOCKS5 proxy selected unsupported authentication method 2.');
       const userBytes = Buffer.from(username, 'utf8');
       const passwordBytes = Buffer.from(password, 'utf8');
       if (userBytes.length > 255 || passwordBytes.length > 255) throw new Error('SOCKS5 proxy credentials must each fit within 255 bytes.');

@@ -59,10 +59,10 @@ export function referencesInExpression(
   return result;
 }
 
-export function referencesInBody(block: Block): TraversalExpression[] {
+export function referencesInBody(block: Block, bareReferences?: ReadonlySet<string> | true): TraversalExpression[] {
   const result: TraversalExpression[] = [];
   const visitExpression = (expression: Expression, bound: ReadonlySet<string>): void => {
-    result.push(...referencesInExpression(expression).filter((reference) => !bound.has(reference.root)));
+    result.push(...referencesInExpression(expression, bareReferences).filter((reference) => !bound.has(reference.root)));
   };
   const visit = (items: readonly BodyItem[], bound: ReadonlySet<string>): void => {
     for (const item of items) {

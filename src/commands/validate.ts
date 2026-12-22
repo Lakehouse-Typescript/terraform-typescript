@@ -8,6 +8,7 @@ import { loadAutomaticVariableValues, loadVariableFile } from '../config/variabl
 import { parseVariableOverride } from '../operations/planning.js';
 import type { TerraformValue } from '../runtime/value.js';
 import { validateTestFiles } from './test-file-validation.js';
+import { validateConfigurationReferences } from '../config/static-references.js';
 
 export type ValidateVariableArgument =
   | { readonly kind: 'assignment'; readonly name: string; readonly value: TerraformValue }
@@ -102,6 +103,7 @@ export async function validateCommand(
   }
 
   const diagnostics = [...result.diagnostics];
+  diagnostics.push(...validateConfigurationReferences(result.files.flatMap((file) => file.parseResult?.body.items ?? [])));
   const sources = new Map(configurationFileSourceMap(result));
   if (!options.noTests && !diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
     const testValidation = await validateTestFiles(resolve(directory), options.testDirectory ?? 'tests');

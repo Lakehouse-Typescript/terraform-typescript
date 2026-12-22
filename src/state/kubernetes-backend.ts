@@ -10,6 +10,7 @@ import type { Cluster, KubeConfig, User } from '@kubernetes/client-node';
 import { parse as parseYaml } from 'yaml';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { emptyStateSource } from './statefile.js';
+import { loadBackendSdk } from './backend-sdk.js';
 
 interface KubernetesSettings {
   readonly namespace: string;
@@ -18,7 +19,7 @@ interface KubernetesSettings {
   readonly values: Readonly<Record<string, unknown>>;
   readonly rootDirectory: string;
   readonly identity: string;
-  client?: Promise<KubernetesClient>;
+  client?: unknown;
 }
 
 export interface KubernetesStateLocation {
@@ -328,7 +329,7 @@ async function apiRequest<T>(
     delete settings.client;
     throw error;
   });
-  const client = await settings.client;
+  const client = await (settings.client as Promise<KubernetesClient>);
   const api = kind === 'secrets' ? '/api/v1' : '/apis/coordination.k8s.io/v1';
   const path = `${api}/namespaces/${encodeURIComponent(settings.namespace)}/${kind}${name ? '/' + encodeURIComponent(name) : ''}`;
   const url = new URL(client.server.replace(/\/$/u, '') + path);
@@ -371,7 +372,7 @@ async function apiRequest<T>(
 }
 
 async function createClient(settings: KubernetesSettings): Promise<KubernetesClient> {
-  const { KubeConfig } = await import('@kubernetes/client-node');
+  const { KubeConfig } = await loadBackendSdk('kubernetes', '@kubernetes/client-node', () => import('@kubernetes/client-node'));
   const values = settings.values;
   const text = (name: string, environment: string): string =>
     typeof values[name] === 'string' && values[name] ? values[name] as string : process.env[environment] || '';

@@ -1,23 +1,9 @@
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { fromIni, fromTemporaryCredentials, fromTokenFile, fromWebToken } from '@aws-sdk/credential-providers';
-import {
-  DeleteItemCommand,
-  DynamoDBClient,
-  GetItemCommand,
-  PutItemCommand,
-  type DynamoDBClientConfig,
-} from '@aws-sdk/client-dynamodb';
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-  S3Client,
-  type ObjectCannedACL,
-  type S3ClientConfig,
-} from '@aws-sdk/client-s3';
+import type { DynamoDBClient, DynamoDBClientConfig } from '@aws-sdk/client-dynamodb';
+import type { ObjectCannedACL, S3Client, S3ClientConfig } from '@aws-sdk/client-s3';
+import { requireBackendSdk } from './backend-sdk.js';
 
 export interface S3BackendOptions {
   readonly bucket: string;
@@ -62,13 +48,13 @@ export interface S3StateLocation {
   readonly options: S3BackendOptions;
   readonly bucket: string;
   readonly key: string;
-  readonly client: S3Client;
+  readonly client: object;
   readonly encrypt: boolean;
   readonly kmsKeyId?: string;
   readonly acl?: string;
   readonly useLockfile: boolean;
   readonly dynamodbTable?: string;
-  readonly dynamodbClient?: DynamoDBClient;
+  readonly dynamodbClient?: object;
 }
 
 const DYNAMODB_STATE_DIGEST_SUFFIX = '-md5';
@@ -85,6 +71,8 @@ export function createS3StateLocation(options: S3BackendOptions, workspace: stri
   }
   const prefix = options.workspaceKeyPrefix ?? 'env:';
   const key = workspace === 'default' ? configuredKey : joinKey(prefix, workspace, configuredKey);
+  const { fromIni, fromTemporaryCredentials, fromTokenFile, fromWebToken } =
+    requireBackendSdk<typeof import('@aws-sdk/credential-providers')>('s3', '@aws-sdk/credential-providers');
   let credentials = options.accessKey && options.secretKey
     ? {
       accessKeyId: options.accessKey,
@@ -145,6 +133,7 @@ export function createS3StateLocation(options: S3BackendOptions, workspace: stri
     ...(options.dynamodbEndpoint ? { endpoint: options.dynamodbEndpoint } : {}),
   };
   const dynamodbTable = options.dynamodbTable || undefined;
+  const { S3Client } = s3Sdk();
   return {
     options,
     bucket,
@@ -154,17 +143,18 @@ export function createS3StateLocation(options: S3BackendOptions, workspace: stri
     ...(options.kmsKeyId ? { kmsKeyId: options.kmsKeyId } : {}),
     ...(options.acl ? { acl: options.acl } : {}),
     useLockfile: options.useLockfile ?? false,
-    ...(dynamodbTable ? { dynamodbTable, dynamodbClient: new DynamoDBClient(dynamodbClientOptions) } : {}),
+    ...(dynamodbTable ? { dynamodbTable, dynamodbClient: new (dynamodbSdk().DynamoDBClient)(dynamodbClientOptions) } : {}),
   };
 }
 
 export async function readS3State(location: S3StateLocation): Promise<string | undefined> {
+  const { GetObjectCommand } = s3Sdk();
   const deadline = Date.now() + S3_CONSISTENCY_RETRY_TIMEOUT_MS;
   while (true) {
     let source: string | undefined;
     let digest = '';
     try {
-      const result = await location.client.send(new GetObjectCommand({ Bucket: location.bucket, Key: location.key }));
+      const result = await s3Client(location).send(new GetObjectCommand({ Bucket: location.bucket, Key: location.key }));
       const contents = result.Body ? Buffer.from(await result.Body.transformToByteArray()) : undefined;
       if (contents?.length) {
         source = contents.toString('utf8');
@@ -198,7 +188,8 @@ export function s3StateLocationForWorkspace(location: S3StateLocation, workspace
 }
 
 export async function writeS3State(location: S3StateLocation, source: string): Promise<void> {
-  await location.client.send(new PutObjectCommand({
+  const { PutObjectCommand } = s3Sdk();
+  await s3Client(location).send(new PutObjectCommand({
     Bucket: location.bucket,
     Key: location.key,
     Body: source,
@@ -287,13 +278,14 @@ export async function acquireS3StateLock(
 }
 
 export async function listS3Workspaces(options: S3BackendOptions): Promise<Set<string>> {
+  const { ListObjectsV2Command } = s3Sdk();
   const location = createS3StateLocation(options, 'default');
   const root = `${(options.workspaceKeyPrefix ?? 'env:').replace(/^\/+|\/+$/g, '')}/`;
   const suffix = `/${required(options.key, 'key')}`;
   const names = new Set<string>();
   let continuationToken: string | undefined;
   do {
-    const response = await location.client.send(new ListObjectsV2Command({
+    const response = await s3Client(location).send(new ListObjectsV2Command({
       Bucket: location.bucket,
       Prefix: root,
       ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
@@ -310,9 +302,11 @@ export async function listS3Workspaces(options: S3BackendOptions): Promise<Set<s
 }
 
 export async function deleteS3State(location: S3StateLocation): Promise<void> {
-  await location.client.send(new DeleteObjectCommand({ Bucket: location.bucket, Key: location.key }));
+  const { DeleteObjectCommand } = s3Sdk();
+  await s3Client(location).send(new DeleteObjectCommand({ Bucket: location.bucket, Key: location.key }));
   if (location.dynamodbTable && location.dynamodbClient) {
-    await location.dynamodbClient.send(new DeleteItemCommand({
+    const { DeleteItemCommand } = dynamodbSdk();
+    await dynamodbClient(location).send(new DeleteItemCommand({
       TableName: location.dynamodbTable,
       Key: { LockID: { S: `${lockPath(location)}${DYNAMODB_STATE_DIGEST_SUFFIX}` } },
     }));
@@ -352,9 +346,10 @@ async function acquireS3FileLock(
   startedAt: number,
   timeoutMs: number,
 ): Promise<void> {
+  const { PutObjectCommand } = s3Sdk();
   while (true) {
     try {
-      await location.client.send(new PutObjectCommand({
+      await s3Client(location).send(new PutObjectCommand({
         Bucket: location.bucket,
         Key: lockKey,
         Body: JSON.stringify(lockInfo),
@@ -382,7 +377,8 @@ async function releaseS3FileLock(location: S3StateLocation, lockKey: string, loc
 }
 
 async function deleteS3FileLock(location: S3StateLocation, lockKey: string, etag?: string): Promise<void> {
-  await location.client.send(new DeleteObjectCommand({
+  const { DeleteObjectCommand } = s3Sdk();
+  await s3Client(location).send(new DeleteObjectCommand({
     Bucket: location.bucket,
     Key: lockKey,
     ...(etag ? { IfMatch: etag } : {}),
@@ -393,6 +389,7 @@ async function putDynamodbLock(
   location: S3StateLocation,
   lockInfo: Readonly<Record<string, unknown>> & { readonly ID: string },
 ): Promise<void> {
+  const { PutItemCommand } = dynamodbSdk();
   await dynamodbClient(location).send(new PutItemCommand({
     TableName: dynamodbTable(location),
     Item: {
@@ -411,6 +408,7 @@ async function releaseDynamodbLock(location: S3StateLocation, lockId: string): P
 }
 
 async function readDynamodbLockInfo(location: S3StateLocation): Promise<{ readonly ID: string } | undefined> {
+  const { GetItemCommand } = dynamodbSdk();
   const result = await dynamodbClient(location).send(new GetItemCommand({
     TableName: dynamodbTable(location),
     Key: { LockID: { S: lockPath(location) } },
@@ -425,6 +423,7 @@ async function readDynamodbLockInfo(location: S3StateLocation): Promise<{ readon
 }
 
 async function deleteDynamodbLock(location: S3StateLocation): Promise<void> {
+  const { DeleteItemCommand } = dynamodbSdk();
   await dynamodbClient(location).send(new DeleteItemCommand({
     TableName: dynamodbTable(location),
     Key: { LockID: { S: lockPath(location) } },
@@ -432,6 +431,7 @@ async function deleteDynamodbLock(location: S3StateLocation): Promise<void> {
 }
 
 async function readS3StateDigest(location: S3StateLocation): Promise<string | undefined> {
+  const { GetItemCommand } = dynamodbSdk();
   const result = await dynamodbClient(location).send(new GetItemCommand({
     TableName: dynamodbTable(location),
     Key: { LockID: { S: `${lockPath(location)}${DYNAMODB_STATE_DIGEST_SUFFIX}` } },
@@ -445,6 +445,7 @@ async function readS3StateDigest(location: S3StateLocation): Promise<string | un
 }
 
 async function writeS3StateDigest(location: S3StateLocation, digest: string): Promise<void> {
+  const { PutItemCommand } = dynamodbSdk();
   try {
     await dynamodbClient(location).send(new PutItemCommand({
       TableName: dynamodbTable(location),
@@ -460,7 +461,19 @@ async function writeS3StateDigest(location: S3StateLocation, digest: string): Pr
 
 function dynamodbClient(location: S3StateLocation): DynamoDBClient {
   if (!location.dynamodbClient) throw new Error('The S3 backend does not configure a DynamoDB client.');
-  return location.dynamodbClient;
+  return location.dynamodbClient as DynamoDBClient;
+}
+
+function s3Client(location: S3StateLocation): S3Client {
+  return location.client as S3Client;
+}
+
+function s3Sdk() {
+  return requireBackendSdk<typeof import('@aws-sdk/client-s3')>('s3', '@aws-sdk/client-s3');
+}
+
+function dynamodbSdk() {
+  return requireBackendSdk<typeof import('@aws-sdk/client-dynamodb')>('s3', '@aws-sdk/client-dynamodb');
 }
 
 function dynamodbTable(location: S3StateLocation): string {
@@ -480,8 +493,9 @@ async function readLockInfo(
   location: S3StateLocation,
   key: string,
 ): Promise<{ readonly info: Record<string, unknown> & { readonly ID: string }; readonly etag?: string } | undefined> {
+  const { GetObjectCommand } = s3Sdk();
   try {
-    const result = await location.client.send(new GetObjectCommand({ Bucket: location.bucket, Key: key }));
+    const result = await s3Client(location).send(new GetObjectCommand({ Bucket: location.bucket, Key: key }));
     const source = await result.Body?.transformToString('utf-8');
     if (!source) return undefined;
     const value: unknown = JSON.parse(source);

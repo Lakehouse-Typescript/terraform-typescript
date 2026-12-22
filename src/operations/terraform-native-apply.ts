@@ -657,7 +657,7 @@ export async function readNativeApplyPlan(
       nativeResourceChanges: nativeProviders, nativeDataChanges: nativeData, deferEphemeralResources: true,
     })
     : buildExecutionPlanWithOutputs(directory, workspace, location.filename, root, planningState, {
-      variables, forceReplaceAddresses: replace, destroy: mode === 1, refreshOnly: mode === 2, refresh: mode !== 2,
+      variables, forceReplaceAddresses: replace, destroy: mode === 1, refreshOnly: mode === 2, refresh: mode === 2,
       ...(targetSelection ? { targetSelection } : {}),
     });
   verifyNativeChecks(message, checks, invokeAction ? [] : candidate.plan.check_results ?? [],

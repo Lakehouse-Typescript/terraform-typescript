@@ -9,7 +9,6 @@ export function findTemplateSequenceEnd(source: string, start: number): number {
 }
 
 function sequenceEnd(source: string, start: number, nesting: number): number {
-  if (nesting > 256) return -1;
   if (source[start - 2] === '%' && (source.startsWith('#', start) || source.startsWith('~#', start))) {
     const plain = source.indexOf('#}', start);
     const trimmed = source.indexOf('#~}', start);

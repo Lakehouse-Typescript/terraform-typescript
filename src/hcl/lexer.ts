@@ -107,16 +107,7 @@ class Lexer {
     const rest = this.source.slice(this.offset);
     const match = rest.match(
       /^[0-9]+(?:\.[0-9]+|\.(?=[eE][+-]?[0-9]))?(?:[eE][+-]?[0-9]+)?/,
-    );
-    if (!match) {
-      this.advance();
-      this.diagnostics.push({
-        severity: 'error',
-        summary: 'Invalid number literal',
-        range: rangeFrom(this.filename, start, this.position()),
-      });
-      return;
-    }
+    )!;
     for (let index = 0; index < match[0].length; index += 1) this.advance();
     this.push('number', this.source.slice(startOffset, this.offset), start);
   }
@@ -176,7 +167,7 @@ class Lexer {
         const decoded: Record<string, string> = {
           n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\',
         };
-        value += decoded[escape] ?? escape;
+        value += decoded[escape]!;
         this.advance();
         continue;
       }
@@ -296,13 +287,39 @@ class Lexer {
   }
 
   private dedent(value: string): string {
-    const lines = value.split('\n');
-    const indents = lines
-      .filter((line) => line.trim().length > 0)
-      .map((line) => line.length - line.trimStart().length);
-    if (indents.length === 0) return value;
-    const width = Math.min(...indents);
-    return lines.map((line) => line.slice(Math.min(width, line.length - line.trimStart().length))).join('\n');
+    const prefixes: { start: number; end: number }[] = [];
+    let width = Infinity;
+    let lineStart = true;
+    for (let index = 0; index < value.length;) {
+      if (lineStart) {
+        const start = index;
+        while (index < value.length && value[index] !== '\n' && /\p{White_Space}/u.test(value[index]!)) index++;
+        if (value[index] !== '\n' && index < value.length) {
+          prefixes.push({ start, end: index });
+          width = Math.min(width, index - start);
+        }
+        lineStart = false;
+        if (index === value.length) break;
+      }
+      if (value.startsWith('$${', index) || value.startsWith('%%{', index)) {
+        index += 3;
+      } else if (value.startsWith('${', index) || value.startsWith('%{', index)) {
+        const end = findTemplateSequenceEnd(value, index + 2);
+        if (end < 0) break;
+        index = end + 1;
+      } else {
+        lineStart = value[index] === '\n';
+        index++;
+      }
+    }
+    if (!Number.isFinite(width) || width === 0) return value;
+    let result = '';
+    let previous = 0;
+    for (const { start, end } of prefixes) {
+      result += value.slice(previous, start);
+      previous = start + Math.min(width, end - start);
+    }
+    return result + value.slice(previous);
   }
 
   private readPunctuation(): void {

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type COS from 'cos-nodejs-sdk-v5';
 import type { tag } from 'tencentcloud-sdk-nodejs-tag';
+import { loadBackendSdk } from './backend-sdk.js';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { cloudBoolean, cloudRecord, cloudStateKey, cloudStatePath, cloudString, cloudWorkspaceNames, type CloudStatePath } from './cloud-state-path.js';
 import { emptyStateSource } from './statefile.js';
@@ -19,7 +20,7 @@ interface CosSettings extends CloudStatePath {
   readonly encrypt: boolean;
   readonly acl: 'private' | 'public-read';
   readonly accelerate: boolean;
-  clients?: Promise<CosClientFactory>;
+  clients?: unknown;
 }
 
 interface CosClients {
@@ -212,7 +213,7 @@ async function getClients(settings: CosSettings): Promise<CosClients> {
     delete settings.clients;
     throw error;
   });
-  return (await settings.clients)();
+  return (await (settings.clients as Promise<CosClientFactory>))();
 }
 
 interface TencentCredentials {
@@ -224,7 +225,9 @@ interface TencentCredentials {
 
 async function createClientFactory(settings: CosSettings): Promise<CosClientFactory> {
   const [{ default: Cos }, { tag: tags }, { sts }, { getProxyForUrl }, { HttpsProxyAgent }] = await Promise.all([
-    import('cos-nodejs-sdk-v5'), import('tencentcloud-sdk-nodejs-tag'), import('tencentcloud-sdk-nodejs-sts'),
+    loadBackendSdk('cos', 'cos-nodejs-sdk-v5', () => import('cos-nodejs-sdk-v5')),
+    loadBackendSdk('cos', 'tencentcloud-sdk-nodejs-tag', () => import('tencentcloud-sdk-nodejs-tag')),
+    loadBackendSdk('cos', 'tencentcloud-sdk-nodejs-sts', () => import('tencentcloud-sdk-nodejs-sts')),
     import('proxy-from-env'), import('https-proxy-agent'),
   ]);
   const values = settings.values;
@@ -268,7 +271,7 @@ async function createClientFactory(settings: CosSettings): Promise<CosClientFact
   let cachedRole: TencentCredentials | undefined;
   const base = async (): Promise<TencentCredentials> => {
     if (!camRole) return { secretId, secretKey, token };
-    if (cachedBase && (cachedBase.expires || 0) > Date.now() + 300000) return cachedBase;
+    if (cachedBase && cachedBase.expires !== undefined && cachedBase.expires > Date.now() + 300000) return cachedBase;
     const response = await fetch('http://metadata.tencentyun.com/latest/meta-data/cam/security-credentials/' + encodeURIComponent(camRole),
       { signal: AbortSignal.timeout(2000) });
     if (!response.ok) throw new Error('The Tencent CAM role credentials could not be read.');
@@ -291,7 +294,7 @@ async function createClientFactory(settings: CosSettings): Promise<CosClientFact
   };
   const current = async (): Promise<TencentCredentials> => {
     if (!roleArn) return base();
-    if (cachedRole && (cachedRole.expires || 0) > Date.now() + 300000) return cachedRole;
+    if (cachedRole && cachedRole.expires !== undefined && cachedRole.expires > Date.now() + 300000) return cachedRole;
     const client = new sts.v20180813.Client(apiClientOptions('sts', await base()));
     const externalId = (typeof role.external_id === 'string' ? role.external_id : '')
       || process.env.TENCENTCLOUD_ASSUME_ROLE_EXTERNAL_ID || '';
@@ -322,16 +325,15 @@ async function createClientFactory(settings: CosSettings): Promise<CosClientFact
       }
       const internal = /^cos-internal\.([a-z0-9-]+)\.tencentcos\.cn$/u.exec(endpoint.hostname);
       options.Protocol = endpoint.protocol as 'http:' | 'https:';
-      options.Domain = internal ? '{Bucket}.cos-internal.' + internal[1] + '.tencentcos.cn' : endpoint.host;
-      if (!internal) { options.ForcePathStyle = true; options.CompatibilityMode = true; }
+      options.Domain = internal ? '{Bucket}.cos-internal.' + internal[1] + '.tencentcos.cn'
+        : endpoint.hostname.startsWith(settings.bucket + '.') ? endpoint.host : '{Bucket}.' + endpoint.host;
+      if (!internal) options.CompatibilityMode = true;
     } else if (settings.accelerate) {
       options.Domain = '{Bucket}.cos.accelerate.myqcloud.com';
     }
     const target = options.Domain
       ? (options.Protocol || 'https:') + '//' + options.Domain.replace('{Bucket}', settings.bucket)
-      : settings.endpoint
-        ? (/^https?:\/\//u.test(settings.endpoint) ? settings.endpoint : 'https://' + settings.endpoint)
-        : 'https://' + settings.bucket + '.cos.' + settings.region + '.myqcloud.com';
+      : 'https://' + settings.bucket + '.cos.' + settings.region + '.myqcloud.com';
     const proxy = getProxyForUrl(target);
     if (proxy) options.Proxy = proxy;
     const clients = { object: new Cos(options), tag: new tags.v20180813.Client(apiClientOptions('tag', credential)) };

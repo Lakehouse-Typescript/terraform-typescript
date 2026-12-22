@@ -52,8 +52,8 @@ export function readPlanConfiguration(files: ReadonlyMap<string, Buffer>): PlanC
     }
     const merged = applyConfigurationOverrides(sources);
     if (merged.diagnostics.length) throw new Error('The Terraform plan contains invalid configuration overrides.');
-    const blocks = merged.files.flatMap((file) => file.parseResult?.body.items.filter((item): item is Block => item.kind === 'block') ?? []);
-    const name = key.split('.').at(-1) ?? '';
+    const blocks = merged.files.flatMap((file) => file.parseResult!.body.items.filter((item): item is Block => item.kind === 'block'));
+    const name = key.split('.').at(-1)!;
     const address = key ? key.split('.').map((part) => 'module.' + part).join('.') : '';
     const children = [...records.keys()].filter((candidate) => candidate && candidate.split('.').slice(0, -1).join('.') === key)
       .map(module);

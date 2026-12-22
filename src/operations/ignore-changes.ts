@@ -4,12 +4,13 @@ import type { ProviderAttributeSchema, ProviderBlockSchema } from '../providers/
 import { isSensitiveMark, nullValue, replaceValueChildren, terraformValuesEqual, type TerraformValue } from '../runtime/value.js';
 import { PlanningError } from './planning-error.js';
 
-type IgnoreStep = { readonly kind: 'attribute' | 'key'; readonly name: string }
+type IgnoreRoot = { readonly kind: 'attribute'; readonly name: string };
+type IgnoreStep = IgnoreRoot | { readonly kind: 'key'; readonly name: string }
   | { readonly kind: 'index'; readonly index: number };
 
 export interface IgnoreChanges {
   readonly all: boolean;
-  readonly paths: readonly (readonly IgnoreStep[])[];
+  readonly paths: readonly (readonly [IgnoreRoot, ...IgnoreStep[]])[];
 }
 
 export function ignoreChangesFor(block: Block): IgnoreChanges | undefined {
@@ -39,7 +40,7 @@ export function parseIgnoreChanges(expression: Expression): IgnoreChanges {
       throw new PlanningError('Invalid ignore_changes attribute path.', item);
     }
     const root = traversal.kind === 'variable' ? traversal.name : traversal.root;
-    const steps: IgnoreStep[] = [{ kind: 'attribute', name: root }];
+    const steps: [IgnoreRoot, ...IgnoreStep[]] = [{ kind: 'attribute', name: root }];
     if (traversal.kind === 'traversal') {
       for (const step of traversal.steps) steps.push(ignoreStep(step, item));
     }
@@ -73,7 +74,7 @@ export function applyIgnoreChanges(
   if (!rules) return config;
   for (const path of rules.paths) {
     const root = path[0]!;
-    const name = root.kind === 'attribute' ? root.name : '';
+    const name = root.name;
     const valid = schema instanceof Set ? schema.has(name)
       : (schema as ProviderBlockSchema).attributes.has(name) || (schema as ProviderBlockSchema).nestedBlocks.has(name);
     if (!valid) throw new PlanningError(`The attribute ${JSON.stringify(name)} is not defined for this resource.`, block);
@@ -138,8 +139,8 @@ function pathValue(value: TerraformValue, steps: readonly Record<string, unknown
 function retainPath(config: TerraformValue, prior: TerraformValue, path: readonly IgnoreStep[]): TerraformValue {
   if (!path.length) return prior;
   if (config.state === 'unknown' || prior.state !== 'known') return config;
-  const [step, ...remaining] = path;
-  if (!step) return config;
+  const step = path[0]!;
+  const remaining = path.slice(1);
   if (step.kind === 'index') {
     if (config.state !== 'known' || !['list', 'tuple'].includes(config.type.kind)
       || !['list', 'tuple'].includes(prior.type.kind)) return config;

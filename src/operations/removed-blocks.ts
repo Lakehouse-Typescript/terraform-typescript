@@ -486,8 +486,7 @@ function parseStateAddress(address: string): AddressSegment[] | undefined {
     if (!name || rawIndex.length === 0) return undefined;
     if (rawIndex.startsWith('"')) {
       try {
-        const index: unknown = JSON.parse(rawIndex);
-        return typeof index === 'string' ? { name, index } : undefined;
+        return { name, index: JSON.parse(rawIndex) as string };
       } catch {
         return undefined;
       }

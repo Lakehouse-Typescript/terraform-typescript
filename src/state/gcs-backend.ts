@@ -2,9 +2,10 @@ import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { GoogleAuth, Impersonated, OAuth2Client, type AuthClient, type GoogleAuthOptions } from 'google-auth-library';
-import { Storage, type StorageOptions } from '@google-cloud/storage';
+import type { AuthClient, GoogleAuth, GoogleAuthOptions } from 'google-auth-library';
+import type { Storage, StorageOptions } from '@google-cloud/storage';
 import { hostname } from 'node:os';
+import { requireBackendSdk } from './backend-sdk.js';
 
 const STORAGE_SCOPE = 'https://www.googleapis.com/auth/devstorage.read_write';
 
@@ -26,11 +27,11 @@ export interface GcsStateLocation {
   readonly prefix: string;
   readonly objectName: string;
   readonly lockObjectName: string;
-  readonly authSource: GoogleAuth | AuthClient;
-  readonly storageOptions: StorageOptions;
+  readonly authSource: object;
+  readonly storageOptions: object;
   readonly encryptionKey?: Buffer;
   readonly kmsEncryptionKey?: string;
-  client: Storage;
+  client: object;
   impersonationReady: boolean;
   impersonationPromise?: Promise<void>;
 }
@@ -58,6 +59,7 @@ export function createGcsStateLocation(
   if (encryptionKey && kmsEncryptionKey) {
     throw new Error('The GCS backend accepts either encryption_key or kms_encryption_key, not both.');
   }
+  const { Storage } = storageSdk();
   return {
     options,
     bucket,
@@ -119,7 +121,7 @@ export async function acquireGcsStateLock(
     Path: `gs://${location.bucket}/${location.lockObjectName}`,
     Line: 0,
   };
-  const lockFile = location.client.bucket(location.bucket).file(location.lockObjectName);
+  const lockFile = storageClient(location).bucket(location.bucket).file(location.lockObjectName);
   const startedAt = Date.now();
   let generation: string | undefined;
   while (!generation) {
@@ -151,7 +153,7 @@ export async function acquireGcsStateLock(
 export async function forceUnlockGcsState(location: GcsStateLocation, lockId: string): Promise<void> {
   if (!/^\d+$/.test(lockId)) throw new Error(`GCS lock ID ${JSON.stringify(lockId)} must be a numeric object generation.`);
   await ensureClient(location);
-  const lockFile = location.client.bucket(location.bucket).file(location.lockObjectName);
+  const lockFile = storageClient(location).bucket(location.bucket).file(location.lockObjectName);
   const lock = await readGcsLockInfo(location);
   if (!lock) throw new Error(`No GCS state lock exists at gs://${location.bucket}/${location.lockObjectName}.`);
   if (lock.id !== lockId) throw new Error(`Lock ID ${JSON.stringify(lockId)} does not match the GCS state lock.`);
@@ -160,7 +162,7 @@ export async function forceUnlockGcsState(location: GcsStateLocation, lockId: st
 
 export async function listGcsWorkspaces(location: GcsStateLocation): Promise<Set<string>> {
   await ensureClient(location);
-  const [files] = await location.client.bucket(location.bucket).getFiles({
+  const [files] = await storageClient(location).bucket(location.bucket).getFiles({
     delimiter: '/',
     prefix: location.prefix ? `${location.prefix}/` : '',
   });
@@ -180,7 +182,7 @@ export async function deleteGcsState(location: GcsStateLocation): Promise<void> 
 }
 
 async function readGcsLockInfo(location: GcsStateLocation): Promise<{ readonly id: string } | undefined> {
-  const lockFile = location.client.bucket(location.bucket).file(location.lockObjectName);
+  const lockFile = storageClient(location).bucket(location.bucket).file(location.lockObjectName);
   try {
     const [[contents], [metadata]] = await Promise.all([lockFile.download(), lockFile.getMetadata()]);
     const parsed: unknown = JSON.parse(contents.toString('utf8'));
@@ -194,7 +196,7 @@ async function readGcsLockInfo(location: GcsStateLocation): Promise<{ readonly i
 }
 
 function stateFile(location: GcsStateLocation) {
-  return location.client.bucket(location.bucket).file(location.objectName, {
+  return storageClient(location).bucket(location.bucket).file(location.objectName, {
     ...(location.encryptionKey ? { encryptionKey: location.encryptionKey } : {}),
   });
 }
@@ -203,9 +205,11 @@ async function ensureClient(location: GcsStateLocation): Promise<void> {
   const target = location.options.impersonateServiceAccount;
   if (!target || location.impersonationReady) return;
   location.impersonationPromise ??= (async () => {
+    const { GoogleAuth, Impersonated } = authSdk();
+    const { Storage } = storageSdk();
     const sourceClient = location.authSource instanceof GoogleAuth
       ? await location.authSource.getClient()
-      : location.authSource;
+      : location.authSource as AuthClient;
     const impersonated = new Impersonated({
       sourceClient,
       targetPrincipal: target,
@@ -215,7 +219,7 @@ async function ensureClient(location: GcsStateLocation): Promise<void> {
         : {}),
     });
     location.client = new Storage({
-      ...location.storageOptions,
+      ...location.storageOptions as StorageOptions,
       authClient: impersonated,
     });
     location.impersonationReady = true;
@@ -224,6 +228,7 @@ async function ensureClient(location: GcsStateLocation): Promise<void> {
 }
 
 function createAuthSource(options: GcsBackendOptions, rootDirectory: string): GoogleAuth | AuthClient {
+  const { GoogleAuth, OAuth2Client } = authSdk();
   if (options.accessToken) {
     const client = new OAuth2Client();
     client.setCredentials({ access_token: options.accessToken });
@@ -244,6 +249,18 @@ function createAuthSource(options: GcsBackendOptions, rootDirectory: string): Go
     authOptions.credentials = credentials as NonNullable<GoogleAuthOptions['credentials']>;
   }
   return new GoogleAuth(authOptions);
+}
+
+function storageClient(location: GcsStateLocation): Storage {
+  return location.client as Storage;
+}
+
+function authSdk() {
+  return requireBackendSdk<typeof import('google-auth-library')>('gcs', 'google-auth-library');
+}
+
+function storageSdk() {
+  return requireBackendSdk<typeof import('@google-cloud/storage')>('gcs', '@google-cloud/storage');
 }
 
 function readPathOrContents(value: string, rootDirectory: string): string {

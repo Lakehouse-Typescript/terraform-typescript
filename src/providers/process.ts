@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as grpc from '@grpc/grpc-js';
@@ -30,10 +29,6 @@ type ProviderRpc = (
 
 interface ProviderGrpcClient extends grpc.Client {
   [methodName: string]: unknown;
-}
-
-interface ProviderPackageFiles {
-  getProtoPath(...paths: string[]): string;
 }
 
 type DynamicPackage = Record<string, unknown>;
@@ -269,9 +264,6 @@ export function closeProviderEphemeralResource(
 function createProviderClient(protocolVersion: 5 | 6, target: string): ProviderGrpcClient {
   const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const protocolFile = resolve(projectRoot, 'proto', `tfplugin${protocolVersion}.proto`);
-  const require = createRequire(import.meta.url);
-  const googleProtoFiles = require('google-proto-files') as ProviderPackageFiles;
-  const googleProtoRoot = dirname(googleProtoFiles.getProtoPath('protobuf'));
   const definition = protoLoader.loadSync(protocolFile, {
     keepCase: true,
     longs: String,
@@ -279,7 +271,6 @@ function createProviderClient(protocolVersion: 5 | 6, target: string): ProviderG
     bytes: Buffer,
     defaults: true,
     oneofs: true,
-    includeDirs: [googleProtoRoot],
   });
   const root = grpc.loadPackageDefinition(definition) as unknown as DynamicPackage;
   const packageName = `tfplugin${protocolVersion}`;

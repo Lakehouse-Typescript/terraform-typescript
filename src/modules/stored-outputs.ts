@@ -14,7 +14,8 @@ export function storedModuleOutputs(directory: string, workspace: string, state:
   const loaded = new Set<string>();
   const loadValues = async (address: string): Promise<void> => {
     if (loaded.has(address)) return;
-    const resources = state.resources.filter((resource) => resource.module === address);
+    const stateAddress = address || undefined;
+    const resources = state.resources.filter((resource) => (resource.module || undefined) === stateAddress);
     const subset = { ...state, resources };
     const schemas = await loadStateProviderSchemas(directory, subset);
     for (const [instance, value] of decodeStateProviderValues(subset, schemas)) values.set(instance, value);
@@ -29,8 +30,9 @@ export function storedModuleOutputs(directory: string, workspace: string, state:
     const locals = collectLocals(items);
     const resources = new Map<string, TerraformValue>();
     const data = new Map<string, Map<string, TerraformValue>>();
-    for (const [name, value] of terraformDataResourceValues(state, address)) resources.set(name, value);
-    for (const resource of state.resources.filter((entry) => entry.module === address && entry.type !== 'terraform_data')) {
+    const stateAddress = address || undefined;
+    for (const [name, value] of terraformDataResourceValues(state, stateAddress)) resources.set(name, value);
+    for (const resource of state.resources.filter((entry) => (entry.module || undefined) === stateAddress && entry.type !== 'terraform_data')) {
       const instances = resource.instances.filter((instance) => !instance.deposed).flatMap((instance) => {
         const value = resource.type === 'terraform_remote_state' && instance.attributes?.kind === 'object'
           ? readTerraformRemoteStateAttributes(instance.attributes, instance.sensitiveAttributes) : values.get(instance);

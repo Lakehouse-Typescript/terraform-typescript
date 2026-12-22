@@ -60,6 +60,7 @@ import { findTestOverride, type TestOverride, type TestOverrides } from './test-
 import type { CheckResult, NativeConditionResult } from './checks.js';
 import type { HumanPlanDetails } from './plan-human-output.js';
 import { matchesPlannedValue } from './planned-value.js';
+import { resourceScopeReferences, selectResourceScope, selectTerraformDataValues } from './resource-scope.js';
 
 const BUILTIN_PROVIDER = 'provider["terraform.io/builtin/terraform"]';
 const TERRAFORM_DATA_ATTRIBUTES = new Set(['id', 'input', 'output', 'triggers_replace', 'store']);
@@ -652,9 +653,12 @@ export function buildExecutionPlanWithOutputs(
       if (prior) resultByName.set(resource.name, prior);
       continue;
     }
-    const resourceScope = makeScope(variables, new Map(), scopeResources, workspace, directory, moduleValues, options);
-    const locals = resolveLocals(localExpressions, resourceScope, true);
-    const scope = makeScope(variables, locals, scopeResources, workspace, directory, moduleValues, options);
+    const references = resourceScopeReferences(resource.block, localExpressions);
+    const resourceValues = localExpressions.size ? scopeResources : selectTerraformDataValues(scopeResources, references);
+    const locals = localExpressions.size
+      ? resolveLocals(localExpressions, makeScope(variables, new Map(), resourceValues, workspace, directory, moduleValues, options), true)
+      : new Map<string, TerraformValue>();
+    const scope = makeScope(variables, locals, resourceValues, workspace, directory, moduleValues, options);
     const expansion = attribute(resource.block.body, 'count') ?? attribute(resource.block.body, 'for_each');
     if (options.deferUnknownExpansions && expansion) {
       const value = evaluate(expansion.value, scope);
@@ -738,7 +742,9 @@ export function buildExecutionPlanWithOutputs(
       if (result.action === 'no-op') {
         noOpAddresses.push(fullAddress);
         if (conditions.preconditions.length || conditions.postconditions.length) {
-          conditionOperations.push(makeConditionOnlyOperation(fullAddress, resource.block, expanded.scope, plannedValue, dependencies, options.moduleAddress));
+          conditionOperations.push(makeConditionOnlyOperation(
+            fullAddress, resource.block, expanded.scope, plannedValue, dependencies, options.moduleAddress, localExpressions,
+          ));
         }
         continue;
       }
@@ -753,6 +759,7 @@ export function buildExecutionPlanWithOutputs(
               ? { reason: 'replace by request' }
               : result.action === 'replace' && result.replacePaths?.length ? { reason: 'cannot update' } : {}),
       });
+      const savedScope = selectResourceScope(expanded.scope, references);
       terraformDataOperations.push({
         resource_name: resource.name,
         ...(expanded.key ? { instance_key: expanded.key } : {}),
@@ -760,8 +767,8 @@ export function buildExecutionPlanWithOutputs(
         ...(options.moduleAddress ? { module_address: options.moduleAddress } : {}),
         action: result.action,
         resource_block: resource.block,
-        resource_scope: encodeSafeScope(expanded.scope),
-        ...conditionScopeMetadata(expanded.scope),
+        resource_scope: encodeSafeScope(savedScope),
+        ...conditionScopeMetadata(savedScope),
         planned_id: result.id,
         planned_value: encodeSafeScope({ value: plannedValue }),
         sensitive_paths: serializedSensitiveAttributePaths(plannedValue),
@@ -799,7 +806,9 @@ export function buildExecutionPlanWithOutputs(
         action: 'delete',
         ...(configuredResource ? {
           resource_block: configuredResource.block,
-          resource_scope: encodeDestroyResourceScope(baseScope, prior.instanceKey),
+          resource_scope: encodeDestroyResourceScope(
+            selectResourceScope(baseScope, resourceScopeReferences(configuredResource.block, localExpressions)), prior.instanceKey,
+          ),
         } : {}),
         dependencies: prior.dependencies,
       });
@@ -1185,9 +1194,10 @@ export function resolveLocals(
   expressions: ReadonlyMap<string, Expression>,
   scope: Record<string, TerraformValue>,
   allowResourceReferences = false,
+  initialLocals: ReadonlyMap<string, TerraformValue> = new Map(),
 ): Map<string, TerraformValue> {
   const pending = new Map(expressions);
-  const resolved = new Map<string, TerraformValue>();
+  const resolved = new Map<string, TerraformValue>(initialLocals);
   for (const expression of pending.values()) {
     if (!allowResourceReferences && referencedResourceNames(expression).length > 0) {
       throw new PlanningError('Local values that reference resources are not supported by this planning slice.', expression);
@@ -1589,13 +1599,15 @@ export function makeConditionOnlyOperation(
   self: TerraformValue,
   dependencies: readonly string[],
   moduleAddress?: string,
+  locals: ReadonlyMap<string, Expression> = new Map(),
 ): ConditionOnlyOperation {
+  const savedScope = selectResourceScope(scope, resourceScopeReferences(block, locals));
   return {
     address,
     ...(moduleAddress ? { module_address: moduleAddress } : {}),
     resource_block: block,
-    resource_scope: encodeSafeScope({ ...scope, self }),
-    ...conditionScopeMetadata(scope, self),
+    resource_scope: encodeSafeScope({ ...savedScope, self }),
+    ...conditionScopeMetadata(savedScope, self),
     dependencies,
   };
 }
@@ -2187,6 +2199,7 @@ function isExecutionPlan(value: unknown): value is ExecutionPlan {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<ExecutionPlan>;
   return candidate.format_version === 1
+    && (candidate.targeted === undefined || typeof candidate.targeted === 'boolean')
     && (candidate.target_addresses === undefined || Array.isArray(candidate.target_addresses)
       && candidate.target_addresses.every((address) => typeof address === 'string'))
     && typeof candidate.terraform_version === 'string'
@@ -2437,6 +2450,8 @@ function isProviderModuleOutputPlan(value: unknown): value is ProviderModuleOutp
     && Array.isArray(candidate.blocks)
     && candidate.blocks.every(isBlock)
     && (candidate.destroy_scope === undefined || candidate.destroy_scope === true)
+    && (candidate.unselected_output_names === undefined || (Array.isArray(candidate.unselected_output_names)
+      && candidate.unselected_output_names.every((name) => typeof name === 'string')))
     && (candidate.check_blocks === undefined || (Array.isArray(candidate.check_blocks)
       && candidate.check_blocks.every((block) => isBlock(block) && block.type === 'check')))
     && (candidate.local_blocks === undefined || (Array.isArray(candidate.local_blocks) && candidate.local_blocks.every(isBlock)))
@@ -2628,6 +2643,7 @@ function isProviderChangeOperation(value: unknown): value is ProviderChangeOpera
     && (operation.resource_block === undefined || isBlock(operation.resource_block))
     && (operation.resource_scope === undefined || typeof operation.resource_scope === 'string')
     && (operation.condition_scope_paths === undefined || typeof operation.condition_scope_paths === 'string')
+    && (operation.sensitive_paths === undefined || typeof operation.sensitive_paths === 'string')
     && typeof operation.schema_version === 'number'
     && typeof operation.provider_config === 'string'
     && typeof operation.resource_config === 'string'

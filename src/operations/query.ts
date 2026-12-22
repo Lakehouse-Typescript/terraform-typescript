@@ -21,6 +21,8 @@ import { renderConfigLiteral, renderImportedResource } from './generated-import-
 import { collectLocals, collectVariables, expandBlockInstances, PlanningError } from './planning.js';
 import { createProviderConfigurationBindings, selectProvider, type PlannedDataReadEvent, type ProviderConfigurationBinding } from './provider-planning.js';
 import { planQueryInfrastructure, queryInfrastructureReferences } from './query-infrastructure.js';
+import { QueryError } from '../error-definitions.js';
+
 
 export interface QueryStart {
   readonly address: string;
@@ -47,9 +49,7 @@ export interface QueryCallbacks {
   readonly warning?: (summary: string, detail: string) => void;
 }
 
-export class QueryError extends Error {
-  constructor(summary: string, readonly detail: string) { super(summary); }
-}
+export { QueryError } from '../error-definitions.js';
 
 interface QueryProvider {
   readonly connection: ProviderPluginConnection;

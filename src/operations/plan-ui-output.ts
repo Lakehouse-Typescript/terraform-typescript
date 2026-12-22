@@ -219,7 +219,6 @@ function renderPlanChangeMessage(change: PlanChange, previousAddress?: string): 
       ...(change.reason ? { reason: terraformUiReason(change.reason, change.action) } : {}),
     },
   };
-  if (!payload.change || typeof payload.change !== 'object') throw new Error('Plan change could not be rendered.');
   return renderTerraformUiMessage(
     'planned_change',
     payload,
@@ -271,7 +270,7 @@ function terraformUiResourceAddress(address: string): Record<string, unknown> {
     addr: address,
     module,
     resource,
-    implied_provider: details.type.split('_', 1)[0] ?? details.type,
+    implied_provider: details.type.split('_', 1)[0],
     resource_type: details.type,
     resource_name: details.name,
     resource_key: key,
@@ -302,7 +301,7 @@ function renderPlannedOutputActions(plan: ExecutionPlan): Record<string, { reado
   let before = new Map<string, StateOutputValue>();
   if (plan.prior_state_snapshot !== undefined) {
     const prior = parseStateFile(plan.prior_state_snapshot, 'saved plan prior state');
-    if (!prior.state || prior.diagnostics.length > 0) return {};
+    if (!prior.state) return {};
     before = stateOutputValues(prior.state);
   }
 
@@ -311,7 +310,7 @@ function renderPlannedOutputActions(plan: ExecutionPlan): Record<string, { reado
     after = plannedOutputValues(plan.planned_outputs);
   } else {
     const planned = parseStateFile(plan.resulting_state, 'saved plan result state');
-    if (!planned.state || planned.diagnostics.length > 0) return {};
+    if (!planned.state) return {};
     after = stateOutputValues(planned.state);
   }
 
@@ -323,7 +322,7 @@ function renderPlannedOutputActions(plan: ExecutionPlan): Record<string, { reado
     const action = !oldValue ? 'create'
       : !newValue ? 'delete'
         : sameOutput(oldValue, newValue) ? 'noop' : 'update';
-    if (action !== 'noop') result[name] = { action, sensitive: newValue?.sensitive ?? oldValue?.sensitive ?? false };
+    if (action !== 'noop') result[name] = { action, sensitive: newValue?.sensitive ?? oldValue!.sensitive };
   }
   return result;
 }

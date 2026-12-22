@@ -22,13 +22,10 @@ import {
   unknownValue,
   withEphemeral,
 } from './value.js';
+import { TypeConstraintError } from '../error-definitions.js';
 
-export class TypeConstraintError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TypeConstraintError';
-  }
-}
+
+export { TypeConstraintError } from '../error-definitions.js';
 
 export function parseTypeConstraint(expression: Expression): TerraformType {
   if (expression.kind === 'literal' && expression.literalType === 'string') {
