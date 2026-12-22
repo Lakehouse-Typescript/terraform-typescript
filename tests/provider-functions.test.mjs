@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,8 +29,11 @@ function project(t) {
       '#!/bin/sh\nexport TF_FUNCTION_FIXTURE_MODE=' + quote(mode) + '\nexec '
       + quote(process.execPath) + ' ' + quote(providerFixture) + ' "$@"\n', { mode: 0o755 });
   };
-  const lock = (names) => writeFileSync(join(directory, '.terraform.lock.hcl'), names.map((name) =>
-    'provider "registry.terraform.io/example/' + name + '" {\n  version = "0.1.0"\n}\n').join(''));
+  const lock = (names) => {
+    writeFileSync(join(directory, '.terraform.lock.hcl'), names.map((name) =>
+      'provider "registry.terraform.io/example/' + name + '" {\n  version = "0.1.0"\n}\n').join(''));
+    for (const name of names) lockProviderFixture(directory, 'registry.terraform.io/example/' + name);
+  };
   const run = (args, { input = '', terraform = false, env = {} } = {}) => {
     const result = spawnSync(terraform ? reference : process.execPath, terraform ? args : [cli, ...args], {
       cwd: directory, input, encoding: 'utf8', timeout: 90_000,

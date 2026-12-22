@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -326,6 +327,7 @@ test('provider updates preserve nested sensitive values across CLIs', {
       + ' }\n  direct {}\n}\n');
   writeFileSync(join(path, '.terraform.lock.hcl'),
     'provider "registry.terraform.io/example/example" { version = "0.1.0" }\n');
+  lockProviderFixture(path);
   writeFileSync(join(path, 'main.tf'), [
     'terraform {',
     '  required_providers { example = { source = "example/example", version = "0.1.0" } }',

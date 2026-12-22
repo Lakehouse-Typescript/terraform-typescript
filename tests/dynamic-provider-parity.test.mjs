@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ test('dynamic provider plans and state interoperate with Terraform', { skip: pro
   const quote = (value) => value.replaceAll("'", "'\\''");
   writeFileSync(join(bin, 'terraform-provider-example_v0.1.0'),
     `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(fixture)}' "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(directory);
   const config = join(directory, 'cli.tfrc');
   writeFileSync(config, `provider_installation {\n dev_overrides { "registry.terraform.io/example/example" = ${JSON.stringify(bin)} }\n direct {}\n}\n`);
   const run = (args, reference = false) => {

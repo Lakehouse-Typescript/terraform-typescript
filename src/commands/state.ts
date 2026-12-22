@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import { isTerraformModuleAddress, parseTerraformProviderAddress, terraformModuleDepth } from '../modules/address.js';
-import { findInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
+import { findVerifiedInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
 import { startProviderPlugin } from '../providers/process.js';
 import { markProviderSensitiveValues, normalizeProviderStateValue, parseProviderProtocolSchema, type ProviderBlockSchema } from '../providers/schema-model.js';
 import { terraformValueFromJson } from '../runtime/json-value.js';
@@ -188,7 +188,7 @@ async function stateShowProviderSchema(
   if (!provider) throw new Error(`State resource ${resource.type}.${resource.name} has an invalid provider address.`);
   const source = normalizeProviderSource(provider.source);
   const lockedVersions = await readLockedProviderVersions(rootDirectory);
-  const installed = await findInstalledProvider(rootDirectory, source, lockedVersions.get(source));
+  const installed = await findVerifiedInstalledProvider(rootDirectory, source, lockedVersions.get(source));
   if (!installed) {
     throw new Error(`Provider ${JSON.stringify(source)} is not installed. Run "terraform-ts init" to install its schema before showing ${resource.type}.${resource.name}.`);
   }

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -5,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readPlanMessage } from '../dist/operations/terraform-plan-archive.js';
+import { readPlanMessage, readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
+import { readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
 import { renderPlanJsonOutput } from '../dist/operations/plan-json-output.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -57,6 +59,7 @@ test('inspects provider action invocations in Terraform plans', {
   mkdirSync(bin, { recursive: true });
   const provider = process.env.TERRAFORM_TEST_ACTION_PROVIDER.replaceAll("'", "'\\''");
   writeFileSync(join(bin, 'terraform-provider-test_v0.1.0'), `#!/bin/sh\nexec '${provider}' "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(path, 'registry.terraform.io/example/test');
   const cliConfig = join(path, 'cli.tfrc');
   writeFileSync(cliConfig, `provider_installation {\n  dev_overrides {\n    "registry.terraform.io/example/test" = ${JSON.stringify(bin)}\n  }\n  direct {}\n}\n`);
   writeFileSync(join(path, 'main.tf'), [
@@ -105,6 +108,7 @@ test('inspects nested provider and resource configuration expressions', {
   const quoted = (value) => value.replaceAll("'", "'\\''");
   writeFileSync(join(bin, 'terraform-provider-example_v0.1.0'),
     `#!/bin/sh\nexec '${quoted(process.execPath)}' '${quoted(fixture)}' "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(path);
   const cliConfig = join(path, 'cli.tfrc');
   writeFileSync(cliConfig, `provider_installation {\n  dev_overrides {\n    "registry.terraform.io/example/example" = ${JSON.stringify(bin)}\n  }\n  direct {}\n}\n`);
   writeFileSync(join(path, 'main.tf'), [
@@ -152,7 +156,8 @@ test('inspects nested provider and resource configuration expressions', {
     const human = run(path, undefined, ['plan', '-refresh=false', '-var=value=two', '-out=sensitive-plan'], environment);
     assert.match(human, /\(sensitive value\)/);
     assert.doesNotMatch(human, /nested-secret/);
-    const saved = JSON.parse(readFileSync(join(path, 'sensitive-plan'), 'utf8'));
+    const saved = readEmbeddedTerraformPlan(await readTerraformPlanArchive(readFileSync(join(path, 'sensitive-plan'))));
+    assert.ok(saved);
     const plan = JSON.parse(await renderPlanJsonOutput(saved));
     assert.equal(plan.resource_changes[0].change.before_sensitive.single.value, true);
   } finally {

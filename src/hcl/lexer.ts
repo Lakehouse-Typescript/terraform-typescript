@@ -60,6 +60,7 @@ class Lexer {
   ) {}
 
   scan(): LexResult {
+    if (this.source.startsWith('\uFEFF')) this.offset = 1;
     while (!this.atEnd()) {
       const char = this.peek();
       if (char === '\r' || char === '\n') {
@@ -258,15 +259,15 @@ class Lexer {
       const lineStart = this.offset;
       while (!this.atEnd() && this.peek() !== '\r' && this.peek() !== '\n') this.advance();
       const line = this.source.slice(lineStart, this.offset);
-      const candidate = indented ? line.trimStart() : line;
-      if (candidate === label) {
+      if (line.trim() === label) {
         terminated = true;
         break;
       }
       lines.push(line);
       if (this.peek() === '\r' || this.peek() === '\n') {
-        lines.push('\n');
+        const newlineStart = this.offset;
         this.readNewline(false);
+        lines.push(this.source.slice(newlineStart, this.offset));
       }
     }
     if (!terminated) {

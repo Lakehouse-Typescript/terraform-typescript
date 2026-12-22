@@ -19,6 +19,7 @@ import {
 import { readSavedBackendConfiguration } from '../state/backend-config.js';
 import { stateAddressDetails } from '../state/move.js';
 import { applySensitiveAttributePaths } from '../state/sensitive-attributes.js';
+import { updateStateInstanceDependencies } from '../state/instance-lifecycle.js';
 import { parseStateFile, renderJson, stateInstances, stateWithMetadata, type StateFileV4 } from '../state/statefile.js';
 import { readTerraformDataAttributes, terraformDataType } from '../state/terraform-data.js';
 import {
@@ -533,6 +534,11 @@ export async function createPortableTerraformPlan(plan: ExecutionPlan): Promise<
     ...(plan.apply_time_variables ?? []).map((name) => field(28, name)),
   );
   files.set('tfplan', tfplan);
+  const dependencyState = updateStateInstanceDependencies(refreshedState, plan.dependency_state_updates ?? []);
+  if (dependencyState) {
+    const updated = parseRefreshedState(dependencyState);
+    refreshedState = parseRefreshedState(stateWithMetadata(updated, state.serial, state.lineage));
+  }
   files.set('tfstate', Buffer.from(refreshedState === state ? stateSource : renderRefreshedState(refreshedState)));
   files.set('tfstate-prev', Buffer.from(stateSource));
   files.set('.terraform.lock.hcl', lock ?? Buffer.from(LOCK_HEADER));

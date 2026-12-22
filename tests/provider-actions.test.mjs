@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { constants, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -36,6 +37,7 @@ function fixture(t, config) {
     const quoted = resolve(provider).replaceAll("'", "'\\''");
     writeFileSync(executable, `#!/bin/sh\nexec '${quoted}' "$@"\n`, { mode: 0o755 });
   }
+  lockProviderFixture(directory, 'registry.terraform.io/example/test');
   writeFileSync(join(directory, 'cli.tfrc'), `provider_installation {\n  dev_overrides {\n    "registry.terraform.io/example/test" = ${JSON.stringify(bin)}\n  }\n  direct {}\n}\n`);
   writeFileSync(join(directory, 'main.tf'), `terraform {\n  required_providers {\n    test = { source = "example/test" }\n  }\n}\n${config.replaceAll('__EVENTS__', join(directory, 'events').replaceAll('\\', '/'))}`);
   return directory;

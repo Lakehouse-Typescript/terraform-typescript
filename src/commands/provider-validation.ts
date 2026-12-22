@@ -11,7 +11,7 @@ import { applyIgnoreChanges } from '../operations/ignore-changes.js';
 import { lifecycleConditions, outputPreconditions } from '../operations/conditions.js';
 import {
   collectProviderRequirements,
-  findInstalledProvider,
+  findVerifiedInstalledProvider,
   readLockedProviderVersions,
   type ProviderRequirement,
 } from '../providers/schema.js';
@@ -115,7 +115,7 @@ async function validateInstalledProviderConfigurationInRuntime(
   const runtimeFor = async (source: string): Promise<ProviderRuntime | undefined> => {
     if (runtimes.has(source)) return runtimes.get(source);
     try {
-      const installed = await findInstalledProvider(directory, source, lockedVersions.get(source));
+      const installed = await findVerifiedInstalledProvider(directory, source, lockedVersions.get(source));
       if (!installed) throw new Error(`Provider ${JSON.stringify(source)} has no installed executable for this platform. Run terraform init to install it.`);
       const connection = await startProviderPlugin(installed.executable);
       connections.push(connection);

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -146,6 +147,7 @@ test('moves provider state using the source address and preserves deposed object
   const providerFixture = fileURLToPath(new URL('./fixtures/concurrent-provider.mjs', import.meta.url));
   writeFileSync(join(provider, 'terraform-provider-example'),
     `#!/bin/sh\nexec "${process.execPath}" "${providerFixture}"\n`, { mode: 0o755 });
+  lockProviderFixture(directory, 'registry.terraform.io/acme/example', '1.0.0');
   const configuration = (type, moved = '') => `terraform {
   required_providers { example = { source = "acme/example" } }
 }

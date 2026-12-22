@@ -196,6 +196,8 @@ server.addService(service, {
     done(null, {
       planned_state: wire({ ...proposed, id }),
       planned_identity: identity(plannedIdentity),
+      ...(process.env.TF_IDENTITY_FIXTURE_REPLACE_ON_NAME === '1' && prior && prior.name !== proposed.name
+        ? { requires_replace: [{ steps: [{ attribute_name: 'name' }] }] } : {}),
       ...(process.env.TF_IDENTITY_FIXTURE_LEGACY_TYPE_SYSTEM === '1' ? { legacy_type_system: true } : {}),
     });
   },

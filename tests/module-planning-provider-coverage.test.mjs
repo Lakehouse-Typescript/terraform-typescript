@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { loadConfiguration } from '../dist/config/loader.js';
 import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
+import { hashDirectory } from '../dist/providers/package-hash.js';
 import { objectValue, stringValue } from '../dist/runtime/value.js';
 import { buildProviderModuleExecutionPlan } from '../dist/modules/planning.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
@@ -132,6 +134,23 @@ resource "terraform_data" "item" {
   const childOperation = plan.terraform_data_operations?.find((operation) => operation.module_address === 'module.child');
   assert.ok(childOperation);
   assert.ok(childOperation.dependencies.includes('terraform_data.parent'));
+});
+
+test('accepts child destroy planning without evaluating missing required inputs', async (t) => {
+  const project = await fixture(t, `module "child" {
+  source = "./child"
+  name = "one"
+}
+`, `variable "name" { type = string }
+resource "terraform_data" "item" { input = var.name }
+`);
+  writeFileSync(join(project.directory, 'main.tf'), 'module "child" { source = "./child" }\n');
+  project.root.configuration = await loadConfiguration(project.directory);
+  project.root.children[0].callBlock = project.root.configuration.files
+    .flatMap((file) => file.parseResult?.body.items ?? [])
+    .find((item) => item.kind === 'block' && item.type === 'module');
+  const destroyed = await buildProviderModuleExecutionPlan({ ...project.options, destroy: true });
+  assert.equal(destroyed.changed, false);
 });
 
 test('plans inherited provider resources and dependent data sources in a child module', { skip }, async (t) => {
@@ -296,7 +315,10 @@ resource "example_item" "item" {
   const executable = `terraform-provider-example_v0.1.0${os === 'windows' ? '.exe' : ''}`;
   writeFileSync(join(providerDirectory, executable),
     `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(ephemeralProvider)}' "$@"\n`, { mode: 0o755 });
+  const providerHash = await hashDirectory(providerDirectory);
+  writeFileSync(join(project.directory, '.terraform.lock.hcl'), `provider "registry.terraform.io/example/example" {\n  version = "0.1.0"\n  hashes = ["h1:${providerHash}"]\n}\n`);
 
+  lockProviderFixture(project.directory);
   const plan = await buildProviderModuleExecutionPlan(project.options);
   const ephemeral = plan.provider_ephemeral_operations?.find((operation) => operation.module_address === 'module.child.module.nested');
   const resource = plan.provider_operations?.find((operation) => operation.module_address === 'module.child.module.nested');

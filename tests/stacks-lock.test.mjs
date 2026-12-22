@@ -1,3 +1,4 @@
+import { signRegistryManifest } from './fixtures/signed-registry.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -105,12 +106,16 @@ test('locks registry packages for each requested platform', async (t) => {
     if (address.endsWith('/.well-known/terraform.json')) return Response.json({ 'providers.v1': '/v1/' });
     if (address.endsWith('/versions')) return Response.json({ versions: [{ version: '1.2.0', protocols: ['6.0'],
       platforms: [{ os: 'linux', arch: 'amd64' }, { os: 'darwin', arch: 'arm64' }] }] });
-    if (address.includes('/download/')) return Response.json({
-      filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: checksum,
-      shasums_url: 'https://packages.example.test/checksums.txt',
-    });
+    if (address.includes('/download/')) {
+      const signed = await signRegistryManifest(`${checksum}  demo.zip\n`);
+      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: checksum,
+        shasums_url: 'https://packages.example.test/checksums.txt',
+        shasums_signature_url: 'https://packages.example.test/checksums.txt.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] } });
+    }
     if (address.endsWith('/demo.zip')) return new Response(archive);
     if (address.endsWith('/checksums.txt')) return new Response(`${checksum}  demo.zip\n`);
+    if (address.endsWith('/checksums.txt.sig')) return new Response((await signRegistryManifest(`${checksum}  demo.zip\n`)).signature);
     throw new Error(`Unexpected request ${address}`);
   });
   const output = [];

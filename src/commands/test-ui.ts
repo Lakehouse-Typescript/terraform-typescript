@@ -7,7 +7,7 @@ import { builtinTerraformProviderSchema } from '../providers/builtin-terraform-s
 import { startProviderPlugin } from '../providers/process.js';
 import {
   builtinTerraformProviderSource,
-  findInstalledProvider,
+  findVerifiedInstalledProvider,
   providerSchemaRepresentation,
   readLockedProviderVersions,
 } from '../providers/schema.js';
@@ -127,7 +127,7 @@ async function testProviderSchemas(plan: ExecutionPlan, state?: StateFileV4): Pr
       schemas[source] = builtinTerraformProviderSchema;
       continue;
     }
-    const installed = await findInstalledProvider(plan.directory, source, versions.get(source));
+    const installed = await findVerifiedInstalledProvider(plan.directory, source, versions.get(source));
     if (!installed) throw new Error(`Provider ${JSON.stringify(source)} is not installed.`);
     const plugin = await startProviderPlugin(installed.executable);
     try {

@@ -728,6 +728,7 @@ interface TemplateDirective {
 
 type TemplateChunk =
   | { readonly kind: 'literal'; readonly text: string }
+  | { readonly kind: 'rendered'; readonly text: string }
   | { readonly kind: 'value'; readonly value: TerraformValue };
 
 interface TemplateRenderState {
@@ -875,6 +876,7 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
       }
       literal += source[index]!;
       index += 1;
+      if (!quoted && source[index - 1] === '\n') flushLiteral();
     }
     flushLiteral();
     if (stops.length > 0) throw new EvaluationError(`Unterminated template ${stops.join('/')} directive.`, expression.range);
@@ -996,15 +998,14 @@ function renderTemplateNodes(
         state.sensitive ||= nested.sensitive;
         state.ephemeral ||= nested.ephemeral;
         state.unknown ||= nested.unknown;
-        if (!nested.unknown) {
-          const text = renderTemplateChunks(nested.chunks, expression);
-          if (text) state.chunks.push({ kind: 'literal', text });
-        }
-      }
+        const text = nested.unknown ? '' : renderTemplateChunks(nested.chunks, expression);
+        state.chunks.push({ kind: 'rendered', text });
+      } else state.chunks.push({ kind: 'rendered', text: '' });
       state.trimLeading = node.trimAfter;
       continue;
     }
 
+    state.chunks.push({ kind: 'rendered', text: '' });
     const collection = evaluateExpression(node.collection, context);
     state.sensitive ||= collection.sensitive;
     state.ephemeral ||= containsEphemeralValue(collection);
@@ -1029,10 +1030,8 @@ function renderTemplateNodes(
       state.sensitive ||= nested.sensitive;
       state.ephemeral ||= nested.ephemeral;
       state.unknown ||= nested.unknown;
-      if (!nested.unknown) {
-        const text = renderTemplateChunks(nested.chunks, expression);
-        if (text) state.chunks.push({ kind: 'literal', text });
-      }
+      const text = nested.unknown ? '' : renderTemplateChunks(nested.chunks, expression);
+      state.chunks.push({ kind: 'rendered', text });
     }
     state.trimLeading = node.trimAfter;
   }
@@ -1040,7 +1039,7 @@ function renderTemplateNodes(
 
 function renderTemplateChunks(chunks: readonly TemplateChunk[], expression: Expression): string {
   return chunks.map((chunk) => {
-    if (chunk.kind === 'literal') return chunk.text;
+    if (chunk.kind !== 'value') return chunk.text;
     if (chunk.value.state === 'unknown') throw new EvaluationError('Cannot render an unknown value in a string template.', expression.range);
     if (chunk.value.state === 'null') throw new EvaluationError('Cannot include a null value in a string template.', expression.range);
     return toStringValue(chunk.value, expression);
@@ -1056,20 +1055,23 @@ function trimLastTemplateChunk(chunks: TemplateChunk[]): void {
 }
 
 function trimTemplateWhitespaceStart(value: string): string {
-  return value.replace(/^[ \t\r\n]+/u, '');
+  return value.replace(/^\p{White_Space}+/u, '');
 }
 
 function trimTemplateWhitespaceEnd(value: string): string {
-  return value.replace(/[ \t\r\n]+$/u, '');
+  return value.replace(/\p{White_Space}+$/u, '');
 }
 
 function iterate(value: TerraformValue, expression: Expression): Array<[TerraformValue, TerraformValue]> {
-  if (value.type.kind === 'tuple' || value.type.kind === 'list' || value.type.kind === 'set') {
+  if (value.type.kind === 'set') {
+    return asSequence(value, expression).map((item) => [item, item]);
+  }
+  if (value.type.kind === 'tuple' || value.type.kind === 'list') {
     return asSequence(value, expression).map((item, index) => [numberValue(BigInt(index)), item]);
   }
   if (value.type.kind === 'object' || value.type.kind === 'map') {
     return [...asMap(value, expression)]
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
       .map(([key, item]) => [stringValue(key), item]);
   }
   throw new EvaluationError(`Cannot iterate over a ${value.type.kind} value.`, expression.range);
@@ -2681,7 +2683,16 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     const output: TerraformValue[] = [];
     let sensitive = false;
     let ephemeral = false;
+    let unknown = false;
     const visit = (value: TerraformValue): void => {
+      if (value.state === 'null') {
+        output.push(value);
+        return;
+      }
+      if (value.state === 'unknown' && ['dynamic', 'tuple', 'list', 'set'].includes(value.type.kind)) {
+        unknown = true;
+        return;
+      }
       if (value.type.kind === 'tuple' || value.type.kind === 'list' || value.type.kind === 'set') {
         sensitive ||= isSensitiveMark(value);
         ephemeral ||= value.ephemeral === true;
@@ -2692,7 +2703,9 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     };
     argSequence(args, 0, call);
     visit(args[0]!);
-    return withEphemeral(tupleValue(output, sensitive), ephemeral);
+    return unknown
+      ? withEphemeral(unknownValue(dynamicType, args[0]!.sensitive), containsEphemeralValue(args[0]!))
+      : withEphemeral(tupleValue(output, sensitive), ephemeral);
   },
   join(args, call) {
     requireArity(args, 2);

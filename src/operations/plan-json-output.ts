@@ -10,7 +10,7 @@ import {
 } from '../runtime/value.js';
 import { terraformValueFromJson } from '../runtime/json-value.js';
 import { decodeDynamicValue, encodeDynamicValue, terraformTypeFromConstraintJson } from '../providers/dynamic-value.js';
-import { findInstalledProvider, readLockedProviderVersions } from '../providers/schema.js';
+import { findInstalledProvider, findVerifiedInstalledProvider, readLockedProviderVersions } from '../providers/schema.js';
 import { startProviderPlugin } from '../providers/process.js';
 import { markProviderSensitiveValues, normalizeProviderStateValue, parseProviderProtocolSchema, type ProviderProtocolSchema } from '../providers/schema-model.js';
 import { parseTerraformProviderAddress } from '../modules/address.js';
@@ -349,7 +349,7 @@ export async function loadProviderSchemas(
 ): Promise<ReadonlyMap<string, ProviderProtocolSchema>> {
   const schemas = new Map<string, ProviderProtocolSchema>();
   for (const [source, version] of [...selections].sort(([left], [right]) => left.localeCompare(right))) {
-    const installed = await findInstalledProvider(directory, source, version);
+    const installed = await findVerifiedInstalledProvider(directory, source, version);
     if (!installed) {
       throw new Error(`Provider ${JSON.stringify(source)} ${version} must be installed to display this plan as JSON.`);
     }

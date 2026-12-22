@@ -41,7 +41,7 @@ import { checkDataFailure, checkResultsFromState, evaluateChecks } from './check
 import { applyIgnoreChanges, replacementPaths, requiredReplacements } from './ignore-changes.js';
 import { replaceTriggeredBy } from './replace-triggers.js';
 import type { Diagnostic } from '../hcl/diagnostic.js';
-import { collectProviderRequirements, findInstalledProvider, readLockedProviderVersions, type InstalledProvider, type ProviderRequirement } from '../providers/schema.js';
+import { collectProviderRequirements, findVerifiedInstalledProvider, readLockedProviderVersions, type InstalledProvider, type ProviderRequirement } from '../providers/schema.js';
 import { evaluateProviderBlock } from '../providers/configuration.js';
 import { decodeDynamicValue, encodeDynamicValue, terraformTypeToConstraintJson, type ProtocolDynamicValue } from '../providers/dynamic-value.js';
 import { validateResourceProvisionerConfig } from './provisioners.js';
@@ -74,6 +74,7 @@ import { matchesPlannedValue } from './planned-value.js';
 import { planValuePath } from './terraform-plan-path.js';
 import { withSensitivePath } from '../runtime/value.js';
 import { identityBytes, identityEnvelope, readIdentityEnvelope, stateIdentityJson, stateIdentityValue } from './provider-identity.js';
+import { resourceScopeReferences, selectResourceScope } from './resource-scope.js';
 
 const BUILTIN_RESOURCE_TYPES = new Set(['terraform_data']);
 
@@ -274,6 +275,8 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
     const address = `${type}.${name}`;
     return { block, type, name, address, fullAddress: qualifyAddress(options.moduleAddress, address), dependencies: [] };
   });
+  const resourceTypeRoots = new Set(allBlocks.flatMap((block) =>
+    block.type === 'resource' && block.labels[0] ? [block.labels[0]] : []));
   const dataSourceBlocks: DataConfiguration[] = dataBlocks.map((block) => {
     const type = block.labels[0];
     const name = block.labels[1];
@@ -575,7 +578,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
     if (cached) return cached;
     const loading = (async (): Promise<ProviderRuntime> => {
       const requirement: ProviderRequirement = { localName, source };
-      const installed = await findInstalledProvider(options.directory, source, locks.get(source));
+      const installed = await findVerifiedInstalledProvider(options.directory, source, locks.get(source));
       if (!installed) throw new Error(`Provider ${JSON.stringify(source)} requires an installed executable for this platform.`);
       const connection = await startProviderPlugin(installed.executable);
       try {
@@ -1193,7 +1196,14 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
         const resourceScope = makeProviderScope(options.directory, options.workspace, variables, locals, resultByAddress, dataValues, moduleValues, scopeOptions);
         const expandedInstances = expandBlockInstances(resource.block, resourceScope);
         if (!expandedInstances.length) declareEmptyConditions(resource.block, resource.fullAddress);
-        const encodedResourceScope = encodeSafeScope(resourceScope);
+        const references = resourceScopeReferences(resource.block, localExpressions, resourceTypeRoots);
+        const resourceRoots = new Map([...resourceTypeRoots, 'terraform_data', 'resource', 'data', 'ephemeral']
+          .flatMap((root) => scopeWithLocals[root] ? [[root, scopeWithLocals[root]!] as const] : []));
+        const savedScope = (scope: Readonly<Record<string, TerraformValue>>): string => {
+          const complete = { ...scope, ...Object.fromEntries(resourceRoots) };
+          return encodeSafeScope(selectResourceScope(complete, references, resourceTypeRoots));
+        };
+        const encodedResourceScope = savedScope(resourceScope);
         resourceProvisionerContexts.set(resource.fullAddress, {
           resource_block: resource.block,
           resource_scope: encodedResourceScope,
@@ -1211,7 +1221,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
             const instanceAddress = providerInstanceAddress(resource.fullAddress, expanded.key);
             resourceProvisionerContexts.set(instanceAddress, {
               resource_block: resource.block,
-              resource_scope: encodeSafeScope(expanded.scope),
+              resource_scope: savedScope(expanded.scope),
             });
             const instanceResource: ResourceConfiguration = {
               ...resource,
@@ -1355,7 +1365,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                   refresh_only: true,
                   ...(!stateChanged && bindingChanged ? { binding_only: true } : {}),
                   resource_block: resource.block,
-                  resource_scope: encodeSafeScope(instanceScope),
+                  resource_scope: savedScope(instanceScope),
                   ...conditionScopeMetadata(instanceScope),
                   schema_version: resourceSchema.version,
                   ...providerConfigPlanFields(runtime),
@@ -1413,7 +1423,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
               ...(prior?.instance.status === 'tainted' ? { prior_tainted: true } : {}),
               ...(forceReplace ? { force_replace: true } : {}),
               resource_block: resource.block,
-              resource_scope: encodeSafeScope(instanceScope),
+              resource_scope: savedScope(instanceScope),
               ...conditionScopeMetadata(instanceScope),
               schema_version: resourceSchema.version,
               ...providerConfigPlanFields(runtime),
@@ -3276,8 +3286,10 @@ function providerConfigPlanFields(runtime: ProviderRuntime): Pick<ProviderChange
   const safeConfig = encodeDynamicValue(stripEphemeralValues(runtime.providerConfig), runtime.schema.provider.valueType);
   return {
     provider_config: Buffer.from(dynamicMessage(safeConfig, 'Provider config is unavailable.').msgpack ?? []).toString('base64'),
-    ...(runtime.providerConfigBlock ? { provider_config_block: runtime.providerConfigBlock } : {}),
-    provider_config_scope: encodeSafeScope(runtime.providerConfigScope),
+    ...(runtime.providerConfigBlock ? {
+      provider_config_block: runtime.providerConfigBlock,
+      provider_config_scope: encodeSafeScope(runtime.providerConfigScope),
+    } : {}),
   };
 }
 

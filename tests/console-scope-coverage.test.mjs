@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -123,6 +124,7 @@ test('loads provider schemas and skips malformed or uninstalled resource declara
     '  version = "0.1.0"',
     '}',
   ].join('\n'));
+  lockProviderFixture(directory);
   writeFileSync(join(directory, 'main.tf'), [
     'terraform {',
     '  required_providers { example = { source = "example/example" version = "0.1.0" } }',

@@ -12,7 +12,7 @@ import { checkDataFailure, checkResultsFromState, checkResultsState, evaluateChe
 import { CustomConditionFailure } from './planning-error.js';
 import { applyIgnoreChanges, requiredReplacements } from './ignore-changes.js';
 import { decodeDynamicValue, encodeDynamicValue, terraformTypeToConstraintJson, type ProtocolDynamicValue } from '../providers/dynamic-value.js';
-import { findInstalledProvider } from '../providers/schema.js';
+import { findVerifiedInstalledProvider } from '../providers/schema.js';
 import { markProviderSensitiveValues, normalizeProviderStateValue, parseProviderProtocolSchema, type ProviderBlockSchema, type ProviderIdentitySchema } from '../providers/schema-model.js';
 import { stripWriteOnlyValues } from '../providers/write-only.js';
 import {
@@ -33,7 +33,7 @@ import { evaluateExpression } from '../runtime/evaluator.js';
 import { withProviderFunctionModule, withProviderFunctionPlan, withProviderFunctionRuntime } from '../runtime/provider-functions.js';
 import { parseStateFile, renderJson, stateInstances, updateStateInstanceStatus, updateStateResourceProvider, type StateFileV4 } from '../state/statefile.js';
 import { dependencyMatchesAddress, stateDependencyAddresses } from '../state/dependencies.js';
-import { deposeStateInstance, removeDeposedStateInstance, updateStateInstanceLifecycles } from '../state/instance-lifecycle.js';
+import { deposeStateInstance, removeDeposedStateInstance, updateStateInstanceDependencies, updateStateInstanceLifecycles } from '../state/instance-lifecycle.js';
 import { applySensitiveAttributePaths, serializedSensitiveAttributePaths } from '../state/sensitive-attributes.js';
 import { terraformModuleDepth } from '../modules/address.js';
 import { runRemovedProvisioners, runResourceProvisioners, terraformDataSelfValue } from './provisioners.js';
@@ -180,7 +180,7 @@ async function applyProviderExecutionPlanInRuntime(
     const current = runtimes.get(key);
     if (current) return current;
     const loading = (async (): Promise<ApplyRuntime> => {
-      const installed = await findInstalledProvider(plan.directory, operation.source, operation.provider_version);
+      const installed = await findVerifiedInstalledProvider(plan.directory, operation.source, operation.provider_version);
       if (!installed) throw new Error(`Provider ${JSON.stringify(operation.source)} version ${operation.provider_version} is not installed for this platform.`);
       const connection = await startProviderPlugin(installed.executable);
       try {
@@ -1021,6 +1021,13 @@ async function applyProviderExecutionPlanInRuntime(
       await persist(lifecycleState);
       state = parsed.state;
     }
+    const dependencyState = updateStateInstanceDependencies(state, plan.dependency_state_updates ?? []);
+    if (dependencyState) {
+      const parsed = parseStateFile(dependencyState, plan.state_file);
+      if (!parsed.state || parsed.diagnostics.length) throw new Error('Resource dependency state cannot be saved.');
+      await persist(dependencyState);
+      state = parsed.state;
+    }
 
     refreshProviderModuleOutputs(
       plan.provider_module_outputs ?? [], plan.provider_module_groups ?? [], appliedValues, appliedData,
@@ -1102,7 +1109,7 @@ export async function importProviderResourceState(
   initialState: StateFileV4,
   generateConfig = false,
 ): Promise<{ readonly source: string; readonly addresses: readonly string[]; readonly generatedConfig?: TerraformValue; readonly importIdentity?: TerraformValue }> {
-  const installed = await findInstalledProvider(directory, operation.source, operation.provider_version);
+  const installed = await findVerifiedInstalledProvider(directory, operation.source, operation.provider_version);
   if (!installed) throw new Error(`Provider ${JSON.stringify(operation.source)} version ${operation.provider_version} is not installed for this platform.`);
   const connection = await startProviderPlugin(installed.executable);
   try {
@@ -1462,9 +1469,7 @@ async function finalizeProviderOperation(
   if (requiresReplace && operation.action !== 'replace') {
     throw new Error(`Provider ${operation.source} requires replacing ${operation.type_name}.${operation.resource_name} during apply planning, but the saved plan did not include replacement.`);
   }
-  if (!requiresReplace && operation.action === 'replace' && !operation.prior_tainted && !operation.force_replace) {
-    throw new Error(`Provider ${operation.source} no longer requires replacing ${operation.type_name}.${operation.resource_name}; create a new plan.`);
-  }
+  // A planned replacement still applies when an unknown resolves to the prior value.
   if (operation.action === 'replace') {
     config = originalConfig;
     configWire = encodeDynamicValue(config, schema.valueType);

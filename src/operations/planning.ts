@@ -83,6 +83,11 @@ export interface LifecycleStateUpdate {
   readonly create_before_destroy: boolean;
 }
 
+export interface DependencyStateUpdate {
+  readonly address: string;
+  readonly dependencies: readonly string[];
+}
+
 export interface PlanOutputSnapshot {
   readonly name: string;
   readonly type: string;
@@ -307,6 +312,7 @@ export interface ExecutionPlan {
   readonly changes: readonly PlanChange[];
   readonly no_op_addresses?: readonly string[];
   readonly lifecycle_state_updates?: readonly LifecycleStateUpdate[];
+  readonly dependency_state_updates?: readonly DependencyStateUpdate[];
   readonly planned_outputs?: readonly PlanOutputSnapshot[];
   readonly native_planned_outputs?: readonly { readonly name: string; readonly value?: string }[];
   readonly data_reads?: readonly string[];
@@ -2209,6 +2215,9 @@ function isExecutionPlan(value: unknown): value is ExecutionPlan {
     && (candidate.lifecycle_state_updates === undefined || Array.isArray(candidate.lifecycle_state_updates)
       && candidate.lifecycle_state_updates.every((update) => !!update && typeof update.address === 'string'
         && typeof update.create_before_destroy === 'boolean'))
+    && (candidate.dependency_state_updates === undefined || Array.isArray(candidate.dependency_state_updates)
+      && candidate.dependency_state_updates.every((update) => !!update && typeof update.address === 'string'
+        && Array.isArray(update.dependencies) && update.dependencies.every((address: unknown) => typeof address === 'string')))
     && typeof candidate.directory === 'string'
     && typeof candidate.workspace === 'string'
     && typeof candidate.state_file === 'string'

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -319,6 +320,7 @@ test('reads installed provider schemas and reports provider warnings and errors'
   const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
   const pluginExecutable = join(pluginDirectory, `terraform-provider-example_v0.1.0${osName === 'windows' ? '.exe' : ''}`);
   writeFileSync(pluginExecutable, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fileURLToPath(new URL('./fixtures/identity-provider.mjs', import.meta.url)))} "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(directory);
   writeFileSync(join(directory, 'main.tf'), `terraform {
   required_providers {
     example = { source = "example/example", version = "0.1.0" }

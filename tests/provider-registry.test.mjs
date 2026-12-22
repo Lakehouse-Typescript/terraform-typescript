@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { signRegistryManifest } from './fixtures/signed-registry.mjs';
 import * as openpgp from '../dist/vendor/openpgpjs/openpgp.mjs';
 import { writeZipArchive } from '../dist/files/zip-write.js';
 import { installProviderRequirements, lockProviderRequirements, mirrorProviderRequirements, versionSatisfies } from '../dist/providers/registry.js';
@@ -84,17 +85,22 @@ function mockRegistry(t, mirror = false, hash = checksum, options = {}) {
         { version: '1.2.0', protocols: ['6.0'], platforms: [{ os, arch: architecture }] },
         { version: '1.3.0', protocols: ['5.0'], platforms: [{ os, arch: architecture }] },
       ] });
-      if (address === base + `1.2.0/download/${os}/${architecture}`) return json({
+      if (address === base + `1.2.0/download/${os}/${architecture}`) {
+        const signed = await signRegistryManifest(`${hash}  demo.zip\n`);
+        return json({
         filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: hash,
         shasums_url: checksumUrl,
-        ...(options.signature === undefined ? {} : {
-          shasums_signature_url: signatureUrl,
-          signing_keys: { gpg_public_keys: (options.keyArmors ?? []).map((ascii_armor) => ({ ascii_armor })) },
-        }),
-      });
+        shasums_signature_url: signatureUrl,
+        signing_keys: { gpg_public_keys: (options.signature === undefined ? [signed.publicKey] : options.keyArmors ?? [])
+          .map((ascii_armor) => ({ ascii_armor })) },
+        });
+      }
       if (address === 'https://packages.example.test/demo.zip') return new Response(archive);
       if (address === checksumUrl) return new Response(`${hash}  demo.zip\n`);
-      if (address === signatureUrl) return new Response(options.signature);
+      if (address === signatureUrl) {
+        const signed = await signRegistryManifest(`${hash}  demo.zip\n`);
+        return new Response(options.signature ?? signed.signature);
+      }
     }
     throw new Error(`Unexpected fixture request ${address}`);
   });

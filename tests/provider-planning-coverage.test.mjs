@@ -321,6 +321,37 @@ test('reports provider data-read failures through the planning callback', { skip
   assert.deepEqual(events.map((event) => event.phase), ['start', 'errored']);
 });
 
+test('rejects provider resource and data-source dependency cycles', { skip }, async (t) => {
+  const project = fixture(t, `
+resource "example_item" "first" { name = example_item.second.name }
+resource "example_item" "second" { name = example_item.first.name }
+`, identityProvider);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  const resourceConfiguration = await loadConfiguration(project.directory);
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration: resourceConfiguration,
+    state,
+  }), /Provider resource dependency cycle includes/u);
+
+  project.updateConfiguration(`
+data "example_lookup" "first" { name = data.example_lookup.second.name }
+data "example_lookup" "second" { name = data.example_lookup.first.name }
+`);
+  const dataConfiguration = await loadConfiguration(project.directory);
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration: dataConfiguration,
+    state,
+  }), /Data source dependency cycle includes/u);
+});
+
 test('plans mocked provider config with each nested block mode', { skip }, async (t) => {
   const previous = process.env.TF_IDENTITY_FIXTURE_NESTED_PROVIDER_SCHEMA;
   process.env.TF_IDENTITY_FIXTURE_NESTED_PROVIDER_SCHEMA = '1';
@@ -504,6 +535,61 @@ test('builds refresh-only provider operations for managed state', { skip }, asyn
   });
   assert.equal(plan.planning_mode, 'refresh-only');
   assert.ok(plan.provider_operations.some((operation) => operation.refresh_only));
+});
+
+test('serializes refresh-only updates and deletions for keyed aliased provider resources', { skip }, async (t) => {
+  const project = fixture(t, `
+provider "example" { alias = "secondary" }
+resource "example_item" "keyed" {
+  provider = example.secondary
+  for_each = { east = "one" }
+  name = each.value
+}
+`, identityProvider);
+  project.run(['apply', '-auto-approve']);
+  const statePath = join(project.directory, 'terraform.tfstate');
+  const stateDocument = JSON.parse(readFileSync(statePath, 'utf8'));
+  stateDocument.resources[0].instances[0].attributes.id = 'stale';
+  writeFileSync(statePath, JSON.stringify(stateDocument));
+  const state = parseStateFile(readFileSync(statePath, 'utf8')).state;
+  assert.ok(state);
+  const configuration = await loadConfiguration(project.directory);
+  const updatePlan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: statePath,
+    configuration,
+    state,
+    refreshOnly: true,
+  });
+  const update = updatePlan.provider_operations.find((operation) => operation.refresh_only);
+  assert.equal(update?.action, 'update');
+  assert.equal(update?.provider_alias, 'secondary');
+  assert.equal(update?.each_mode, 'map');
+  assert.equal(update?.instance_key?.value, 'east');
+
+  project.updateConfiguration('provider "example" { alias = "secondary" }\n');
+  const removedConfiguration = await loadConfiguration(project.directory);
+  const previousReadMode = process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE;
+  process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE = 'read-null-state';
+  try {
+    const deletePlan = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile: statePath,
+      configuration: removedConfiguration,
+      state,
+      refreshOnly: true,
+    });
+    const deletion = deletePlan.provider_operations.find((operation) => operation.refresh_only);
+    assert.equal(deletion?.action, 'delete');
+    assert.equal(deletion?.provider_alias, 'secondary');
+    assert.equal(deletion?.each_mode, 'map');
+    assert.equal(deletion?.instance_key?.value, 'east');
+  } finally {
+    if (previousReadMode === undefined) delete process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE;
+    else process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE = previousReadMode;
+  }
 });
 
 test('refreshes and replans a changed resource in minimal-refresh mode', { skip }, async (t) => {

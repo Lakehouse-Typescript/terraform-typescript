@@ -14,7 +14,7 @@ import {
 import { evaluateProviderBlock } from '../providers/configuration.js';
 import { decodeDynamicValue, encodeDynamicValue, type ProtocolDynamicValue } from '../providers/dynamic-value.js';
 import { configureProvider, prepareProviderConfiguration, startProviderPlugin, type ProviderPluginConnection } from '../providers/process.js';
-import { collectProviderRequirements, findInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
+import { collectProviderRequirements, findVerifiedInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
 import { markProviderSensitiveValues, parseProviderProtocolSchema, type ProviderProtocolSchema } from '../providers/schema-model.js';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { renderConfigLiteral, renderImportedResource } from './generated-import-config.js';
@@ -235,7 +235,7 @@ async function runResourceQueriesInRuntime(options: ResourceQueryOptions): Promi
     const cached = providers.get(key);
     if (cached) return cached;
     if (binding.block) await dependencies(referencesInBody(binding.block));
-    const installed = await findInstalledProvider(options.directory, binding.source, locks.get(binding.source));
+    const installed = await findVerifiedInstalledProvider(options.directory, binding.source, locks.get(binding.source));
     if (!installed) throw new Error(`Provider ${JSON.stringify(binding.source)} requires an installed executable for this platform.`);
     const connection = await startProviderPlugin(installed.executable);
     try {

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +16,7 @@ function directoryFor(t, config) {
   const providerDir = join(directory, '.terraform', 'providers', 'registry.terraform.io', 'acme', 'example', '1.0.0', `${process.platform}_${arch}`);
   mkdirSync(providerDir, { recursive: true });
   writeFileSync(join(providerDir, 'terraform-provider-example'), `#!/bin/sh\nexec "${process.execPath}" "${fixture}"\n`, { mode: 0o755 });
+  lockProviderFixture(directory, 'registry.terraform.io/acme/example', '1.0.0');
   writeFileSync(join(directory, 'main.tf'), `terraform {
   required_providers {
     example = { source = "acme/example" }

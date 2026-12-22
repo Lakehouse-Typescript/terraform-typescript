@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -165,6 +166,7 @@ test('uses provider-generated configuration when the provider advertises it', { 
   mkdirSync(providerDir, { recursive: true });
   const fixture = fileURLToPath(new URL('./fixtures/generated-config-provider.mjs', import.meta.url));
   writeFileSync(join(providerDir, 'terraform-provider-example'), `#!/bin/sh\nexec "${process.execPath}" "${fixture}"\n`, { mode: 0o755 });
+  lockProviderFixture(directory, 'registry.terraform.io/acme/example', '1.0.0');
   writeFileSync(join(directory, 'main.tf'), `
 terraform {
   required_providers {
@@ -415,6 +417,7 @@ test('generates identity imports through inherited provider source names', { ski
   const executable = `terraform-provider-example${os === 'win32' ? '.exe' : ''}`;
   writeFileSync(join(providerDirectory, executable),
     `#!/bin/sh\nexec "${process.execPath}" "${fixture}" "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(directory, 'registry.terraform.io/acme/example', '1.0.0');
 
   const source = `terraform {
   required_providers {

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -195,6 +196,7 @@ check "lookups" {
   const quote = (value) => value.replaceAll("'", "'\\''");
   writeFileSync(join(executableDirectory, `terraform-provider-example_v0.1.0`),
     `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(fileURLToPath(identityProvider))}' "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(directory);
   const configuration = await loadConfiguration(directory);
   const result = await validateInstalledProviderConfiguration(configuration, directory);
   const diagnostics = result.diagnostics.map((diagnostic) => diagnostic.summary);

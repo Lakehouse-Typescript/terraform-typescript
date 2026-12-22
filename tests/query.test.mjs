@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,6 +29,7 @@ function project(t) {
   version = "0.1.0"
 }
 `);
+  lockProviderFixture(directory);
   const config = join(directory, 'cli.tfrc');
   writeFileSync(config, 'provider_installation {\n  direct {}\n}\n');
   const run = (args, reference = false, extra = {}) => {

@@ -37,6 +37,24 @@ export function updateStateInstanceLifecycles(
   return replacements.size ? rewriteInstances(state, replacements, true) : undefined;
 }
 
+export function updateStateInstanceDependencies(
+  state: StateFileV4,
+  updates: readonly { readonly address: string; readonly dependencies: readonly string[] }[],
+): string | undefined {
+  const desired = new Map(updates.map((update) => [update.address, update.dependencies]));
+  const replacements = new Map<StateInstanceV4, JsonObject | null>();
+  const range = state.document.range;
+  for (const { address, instance } of stateInstances(state)) {
+    const dependencies = desired.get(address);
+    if (instance.deposed || !dependencies || JSON.stringify(instance.dependencies) === JSON.stringify(dependencies)) continue;
+    const raw = dependencies.length ? replaceProperty(instance.raw, 'dependencies', {
+      kind: 'array', items: dependencies.map((value) => ({ kind: 'string', value, range })), range,
+    }) : { ...instance.raw, properties: instance.raw.properties.filter((property) => property.key !== 'dependencies') };
+    replacements.set(instance, raw);
+  }
+  return replacements.size ? rewriteInstances(state, replacements, true) : undefined;
+}
+
 function rewriteInstances(state: StateFileV4, replacements: ReadonlyMap<StateInstanceV4, JsonObject | null>, increment: boolean): string {
   const range = state.document.range;
   const resources = state.resources.flatMap((resource) => {

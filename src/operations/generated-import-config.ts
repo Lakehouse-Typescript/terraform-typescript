@@ -4,7 +4,7 @@ import { parseHclJson } from '../hcl/json.js';
 import { referencesInBody, referencesInExpression } from '../hcl/references.js';
 import { isHclIdentifier } from '../hcl/lexer.js';
 import type { ConfigurationLoadResult } from '../config/loader.js';
-import { collectProviderRequirements, findInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
+import { collectProviderRequirements, findVerifiedInstalledProvider, normalizeProviderSource, readLockedProviderVersions } from '../providers/schema.js';
 import { startProviderPlugin } from '../providers/process.js';
 import { evaluateProviderBlock } from '../providers/configuration.js';
 import { encodeDynamicValue } from '../providers/dynamic-value.js';
@@ -120,7 +120,7 @@ export async function generateImportConfiguration(options: {
     } else {
       const requirement = requirements.find((item) => item.localName === localName);
       const source = requirement?.source ?? normalizeProviderSource(`hashicorp/${localName}`);
-      const installed = await findInstalledProvider(options.directory, source, locked.get(source));
+      const installed = await findVerifiedInstalledProvider(options.directory, source, locked.get(source));
       if (!installed) throw new PlanningError(`Provider ${JSON.stringify(source)} is not installed for this platform.`, block);
       const connection = await startProviderPlugin(installed.executable);
       let protocol: 5 | 6;

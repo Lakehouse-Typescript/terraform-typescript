@@ -1,8 +1,9 @@
 import type { Block, Expression, TraversalExpression } from '../hcl/ast.js';
 import { referencesInBody, referencesInExpression } from '../hcl/references.js';
-import { parentTerraformModuleAddress, terraformModuleName } from '../modules/address.js';
+import { parentTerraformModuleAddress, parseTerraformProviderAddress, terraformModuleName } from '../modules/address.js';
+import { builtinTerraformProviderSource, declaredProviderSources } from '../providers/schema.js';
 import { stateAddressDetails } from '../state/move.js';
-import { dependencyMatchesAddress } from '../state/dependencies.js';
+import { dependencyMatchesAddress, stateDependencyAddress, stateDependencyAddresses } from '../state/dependencies.js';
 import { stateInstances, type StateFileV4 } from '../state/statefile.js';
 import { lifecycleConditions } from './conditions.js';
 import { terraformDataAddress, type ExecutionPlan, type PlanConfigurationModuleSnapshot } from './planning.js';
@@ -23,8 +24,25 @@ export function planCreateBeforeDestroy(
 ): ExecutionPlan {
   if (plan.planning_mode === 'destroy' || plan.planning_mode === 'refresh-only') return plan;
   const modules = new Map<string, PlanConfigurationModuleSnapshot>();
+  const locals = new Map<PlanConfigurationModuleSnapshot, Map<string, Expression>>();
+  const outputs = new Map<PlanConfigurationModuleSnapshot, Map<string, Block>>();
+  const resources = new Map<PlanConfigurationModuleSnapshot, Map<string, Block>>();
   const collectModules = (module: PlanConfigurationModuleSnapshot): void => {
     modules.set(normalizeModule(module.address), module);
+    const localValues = new Map<string, Expression>();
+    const outputBlocks = new Map<string, Block>();
+    const resourceBlocks = new Map<string, Block>();
+    for (const block of module.blocks) {
+      if (block.type === 'locals') {
+        for (const item of block.body.items) if (item.kind === 'attribute') localValues.set(item.name, item.value);
+      } else if (block.type === 'output' && block.labels[0]) outputBlocks.set(block.labels[0], block);
+      else if ((block.type === 'resource' || block.type === 'data') && block.labels[0] && block.labels[1]) {
+        resourceBlocks.set(`${block.type}.${block.labels[0]}.${block.labels[1]}`, block);
+      }
+    }
+    locals.set(module, localValues);
+    outputs.set(module, outputBlocks);
+    resources.set(module, resourceBlocks);
     module.children.forEach(collectModules);
   };
   collectModules(configuration);
@@ -32,8 +50,7 @@ export function planCreateBeforeDestroy(
   const addNode = (address: string, managed: boolean, dependencies: readonly string[], block?: Block): void => {
     const details = stateAddressDetails(address);
     const module = modules.get(normalizeModule(details.module ?? ''));
-    const configured = block ?? module?.blocks.find((candidate) => candidate.type === (managed ? 'resource' : 'data')
-      && candidate.labels[0] === details.type && candidate.labels[1] === details.name);
+    const configured = block ?? (module ? resources.get(module)?.get(`${managed ? 'resource' : 'data'}.${details.type}.${details.name}`) : undefined);
     nodes.set(address, {
       address, managed, dependencies: new Set(dependencies),
       ...(configured ? { block: configured } : {}), ...(module ? { module } : {}),
@@ -78,9 +95,8 @@ export function planCreateBeforeDestroy(
         if (visited.has(key)) continue;
         visited.add(key);
         if (reference.root === 'local') {
-          const expression = module.blocks.filter((block) => block.type === 'locals')
-            .flatMap((block) => block.body.items).find((item) => item.kind === 'attribute' && item.name === first.name);
-          if (expression?.kind === 'attribute') addReferences(referencesInExpression(expression.value), moduleAddress, target, visited);
+          const expression = locals.get(module)?.get(first.name);
+          if (expression) addReferences(referencesInExpression(expression), moduleAddress, target, visited);
         } else if (moduleAddress && module.call_block) {
           const argument = module.call_block.body.items.find((item) => item.kind === 'attribute' && item.name === first.name);
           if (argument?.kind === 'attribute') addReferences(referencesInExpression(argument.value),
@@ -98,7 +114,7 @@ export function planCreateBeforeDestroy(
           visited.add(key);
           if (output?.kind === 'attribute') {
             const child = modules.get(normalizeModule(childAddress));
-            const block = child?.blocks.find((candidate) => candidate.type === 'output' && candidate.labels[0] === output.name);
+            const block = child ? outputs.get(child)?.get(output.name) : undefined;
             if (block) addReferences(referencesInBody(block), childAddress, target, visited);
           } else {
             for (const node of nodes.values()) {
@@ -111,7 +127,9 @@ export function planCreateBeforeDestroy(
       if (['count', 'each', 'path', 'terraform', 'self', 'ephemeral'].includes(reference.root)) continue;
       const second = reference.steps[1];
       const relative = reference.root === 'data' && second?.kind === 'attribute'
-        ? `data.${first.name}.${second.name}` : `${reference.root}.${first.name}`;
+        ? `data.${first.name}.${second.name}`
+        : reference.root === 'resource' && second?.kind === 'attribute'
+          ? `${first.name}.${second.name}` : `${reference.root}.${first.name}`;
       target.add(`${moduleAddress ? `${moduleAddress}.` : ''}${relative}`);
     }
   };
@@ -127,6 +145,69 @@ export function planCreateBeforeDestroy(
       }
     }
   }
+  const configuredAddresses = new Set<string>();
+  for (const address of moduleInstances) {
+    const module = modules.get(normalizeModule(address));
+    for (const block of module?.blocks ?? []) {
+      if ((block.type !== 'resource' && block.type !== 'data') || !block.labels[0] || !block.labels[1]) continue;
+      const prefix = address ? `${address}.` : '';
+      const mode = block.type === 'data' ? 'data.' : '';
+      const dependency = stateDependencyAddress(`${prefix}${mode}${block.labels[0]}.${block.labels[1]}`);
+      if (dependency) configuredAddresses.add(dependency);
+    }
+  }
+  const providerSources = new Map([...modules].map(([address, module]) => [address, declaredProviderSources(module.blocks)]));
+  const resolveProviderBlock = (providerAddress: string): Block | undefined | null => {
+    const provider = parseTerraformProviderAddress(providerAddress);
+    if (!provider) return null;
+    if (provider.source === builtinTerraformProviderSource) return undefined;
+    const address = normalizeModule(provider.moduleAddress ?? '');
+    const module = modules.get(address);
+    if (!module) return null;
+    const sources = providerSources.get(address)!;
+    const inferred = provider.source.split('/').at(-1)!;
+    const names = new Set([...sources].filter(([, source]) => source === provider.source).map(([name]) => name));
+    if (!sources.has(inferred)) names.add(inferred);
+    if (!names.size) return null;
+    const candidates = module.blocks.filter((block) => block.type === 'provider' && names.has(block.labels[0] ?? ''));
+    const matching = candidates.filter((block) => {
+      const alias = block.body.items.find((item) => item.kind === 'attribute' && item.name === 'alias');
+      const value = alias?.kind === 'attribute' && alias.value.kind === 'literal' ? alias.value.value : undefined;
+      return value === provider.alias;
+    });
+    if (matching.length > 1 || provider.alias && !matching.length) return null;
+    return matching[0];
+  };
+  const providerBlocks = new Map<string, Block | undefined | null>();
+  const providerBlockFor = (address: string): Block | undefined | null => {
+    if (!providerBlocks.has(address)) providerBlocks.set(address, resolveProviderBlock(address));
+    return providerBlocks.get(address);
+  };
+  const noOps = new Set(plan.no_op_addresses ?? []);
+  const dependencyUpdates = stateInstances(state).flatMap(({ address, resource, instance }) => {
+    const node = nodes.get(address);
+    if (instance.deposed || resource.mode !== 'managed' || !noOps.has(address) || !node?.block) return [];
+    const provider = providerBlockFor(resource.provider);
+    if (provider === null) return [];
+    const references = new Set<string>();
+    addReferences(referencesInBody(node.block), node.moduleAddress ?? '', references, new Set());
+    if (provider) {
+      const providerAddress = parseTerraformProviderAddress(resource.provider)!;
+      addReferences(referencesInBody(provider), providerAddress.moduleAddress ?? '', references, new Set());
+    }
+    if (node.moduleAddress && node.module?.call_block) {
+      const parent = parentTerraformModuleAddress(node.moduleAddress) ?? '';
+      for (const item of node.module.call_block.body.items) {
+        if (item.kind === 'attribute' && ['depends_on', 'count', 'for_each'].includes(item.name)) {
+          addReferences(referencesInExpression(item.value), parent, references, new Set());
+        }
+      }
+    }
+    const self = stateDependencyAddress(address);
+    const dependencies = stateDependencyAddresses([...references]).filter((dependency) =>
+      dependency !== self && configuredAddresses.has(dependency));
+    return JSON.stringify(instance.dependencies) !== JSON.stringify(dependencies) ? [{ address, dependencies }] : [];
+  });
   const enabled = new Set<string>();
   const pending = [...nodes.values()].filter((node) => node.managed && node.block
     && lifecycleConditions(node.block).createBeforeDestroy);
@@ -163,6 +244,7 @@ export function planCreateBeforeDestroy(
       operation.deposed_key || operation.action === 'delete' ? operation
         : { ...operation, create_before_destroy: enabled.has(terraformDataAddress(operation)) }) } : {}),
     ...(updates.length ? { lifecycle_state_updates: updates } : {}),
+    ...(dependencyUpdates.length ? { dependency_state_updates: dependencyUpdates } : {}),
   };
 }
 

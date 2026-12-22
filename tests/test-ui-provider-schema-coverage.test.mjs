@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -25,6 +26,7 @@ test('test UI loads provider schemas and tolerates unimplemented identity schema
   writeFileSync(join(providerDirectory, 'terraform-provider-example_v0.1.0'),
     `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(identityProvider)}' "$@"\n`, { mode: 0o755 });
 
+  lockProviderFixture(directory);
   const source = `const [{ TestUi }, statefile] = await Promise.all([import(${JSON.stringify(testUiModule)}), import(${JSON.stringify(statefileModule)})]);
 const emptySource = statefile.emptyStateSource();
 const state = statefile.parseStateFile(emptySource).state;

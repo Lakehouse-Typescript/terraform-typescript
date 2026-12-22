@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -305,6 +306,7 @@ test('console reads provider schema and state without refreshing resources',
       `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(providerFixture)}' "$@"\n`, { mode: 0o755 });
     writeFileSync(join(directory, '.terraform.lock.hcl'),
       'provider "registry.terraform.io/example/example" {\n  version = "0.1.0"\n}\n');
+    lockProviderFixture(directory);
     writeFileSync(join(directory, 'main.tf'), `terraform {
   required_providers { example = { source = "example/example" } }
 }

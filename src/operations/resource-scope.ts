@@ -8,10 +8,11 @@ const resourceRoots = new Set(['terraform_data', 'resource', 'data', 'ephemeral'
 export function resourceScopeReferences(
   block: Block,
   locals: ReadonlyMap<string, Expression> = new Map(),
+  additionalRoots: ReadonlySet<string> = new Set(),
 ): readonly TraversalExpression[] {
   const references = referencesInBody(block, true);
   const expanded = [...references, ...[...locals.values()].flatMap((expression) => referencesInExpression(expression, true))];
-  return expanded.filter((reference) => resourceRoots.has(reference.root));
+  return expanded.filter((reference) => resourceRoots.has(reference.root) || additionalRoots.has(reference.root));
 }
 
 function attributePath(reference: TraversalExpression): readonly string[] | undefined {
@@ -42,6 +43,7 @@ function selectPaths(value: TerraformValue, paths: readonly (readonly string[])[
 export function selectResourceScope(
   scope: Readonly<Record<string, TerraformValue>>,
   references: readonly TraversalExpression[],
+  additionalRoots: ReadonlySet<string> = new Set(),
 ): Record<string, TerraformValue> {
   const paths = new Map<string, (readonly string[])[]>();
   for (const reference of references) {
@@ -50,7 +52,7 @@ export function selectResourceScope(
     paths.set(reference.root, selected);
   }
   const result = { ...scope };
-  for (const root of resourceRoots) {
+  for (const root of new Set([...resourceRoots, ...additionalRoots])) {
     const value = scope[root];
     if (value) {
       const selected = selectPaths(value, paths.get(root) ?? []);

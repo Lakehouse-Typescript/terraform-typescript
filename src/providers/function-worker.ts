@@ -4,7 +4,7 @@ import { isWhollyKnown } from '../runtime/terraform-provider-functions.js';
 import { terraformValuesEqual, unknownValue, type TerraformType, type TerraformValue } from '../runtime/value.js';
 import { decodeDynamicValue, encodeDynamicValue, terraformTypeFromConstraintJson, type ProtocolDynamicValue } from './dynamic-value.js';
 import { startProviderPlugin, type ProviderPluginConnection } from './process.js';
-import { findInstalledProvider, readLockedProviderVersions } from './schema.js';
+import { findVerifiedInstalledProvider, readLockedProviderVersions } from './schema.js';
 
 interface CallRequest {
   readonly operation: 'call';
@@ -119,7 +119,7 @@ async function loadProvider(directory: string, source: string): Promise<Provider
     locked = readLockedProviderVersions(directory);
     locks.set(directory, locked);
   }
-  const installed = await findInstalledProvider(directory, source, (await locked).get(source));
+  const installed = await findVerifiedInstalledProvider(directory, source, (await locked).get(source));
   if (!installed) throw new Error('Provider ' + JSON.stringify(source) + ' must be installed to use its functions.');
   const connection = await startProviderPlugin(installed.executable);
   try {

@@ -1,3 +1,4 @@
+import { signRegistryManifest } from './fixtures/signed-registry.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, symlinkSync } from 'node:fs';
@@ -82,16 +83,23 @@ test('aggregates mirror lookup and checksum-manifest failures', async (t) => {
       }] });
     }
     if (url === `https://${source.split('/')[0]}/v1/example/demo/1.2.0/download/${os}/${architecture}`) {
+      const signed = await signRegistryManifest(`${archiveHash}  another.zip\n`);
       return Response.json({
         filename: 'demo.zip',
         download_url: 'https://packages.example.test/demo.zip',
         shasum: mode === 'archive-checksum' ? '0'.repeat(64) : archiveHash,
         ...(mode === 'signature-without-manifest' ? {} : { shasums_url: 'https://packages.example.test/checksums.txt' }),
-        ...(mode === 'signature-without-manifest' ? { shasums_signature_url: 'https://packages.example.test/checksums.txt.sig' } : {}),
+        shasums_signature_url: 'https://packages.example.test/checksums.txt.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] },
       });
     }
     if (url === 'https://packages.example.test/demo.zip') return new Response(providerArchive);
+    if (url === 'https://packages.example.test/sums') return new Response(`${archiveHash}  demo.zip\n`);
+    if (url === 'https://packages.example.test/sums.sig') return new Response((await signRegistryManifest(`${archiveHash}  demo.zip\n`)).signature);
     if (url === 'https://packages.example.test/checksums.txt') return new Response(`${archiveHash}  another.zip\n`);
+    if (url === 'https://packages.example.test/checksums.txt.sig') {
+      return new Response((await signRegistryManifest(`${archiveHash}  another.zip\n`)).signature);
+    }
     throw new Error(`Unexpected registry fixture request ${url}`);
   });
 
@@ -113,7 +121,7 @@ test('aggregates mirror lookup and checksum-manifest failures', async (t) => {
   mode = 'signature-without-manifest';
   await assert.rejects(mirrorProviderRequirements([requirement], {
     directory, targetDirectory: 'mirror', platforms: [target], lockFile: false,
-  }), /checksum signature without a checksum manifest/);
+  }), /signed checksum manifest/);
 
   mode = 'no-compatible';
   await assert.rejects(mirrorProviderRequirements([requirement], {
@@ -138,10 +146,17 @@ test('rejects a registry checksum manifest that omits the downloaded package', a
         download_url: 'https://packages.example.test/demo.zip',
         shasum: archiveHash,
         shasums_url: 'https://packages.example.test/checksums.txt',
+        shasums_signature_url: 'https://packages.example.test/checksums.txt.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: (await signRegistryManifest(`${archiveHash}  different-provider.zip\n`)).publicKey }] },
       });
     }
     if (url === 'https://packages.example.test/demo.zip') return new Response(providerArchive);
+    if (url === 'https://packages.example.test/sums') return new Response(`${archiveHash}  demo.zip\n`);
+    if (url === 'https://packages.example.test/sums.sig') return new Response((await signRegistryManifest(`${archiveHash}  demo.zip\n`)).signature);
     if (url === 'https://packages.example.test/checksums.txt') return new Response(`${archiveHash}  different-provider.zip\n`);
+    if (url === 'https://packages.example.test/checksums.txt.sig') {
+      return new Response((await signRegistryManifest(`${archiveHash}  different-provider.zip\n`)).signature);
+    }
     throw new Error(`Unexpected registry fixture request ${url}`);
   });
   await assert.rejects(installProviderRequirements([requirement], { directory }), /checksum manifest did not contain the expected archive/);
@@ -162,7 +177,18 @@ test('locks a single version across platforms and rejects archives without execu
       const version = scenario === 'different-platform-versions' && versionResponseCount > 1 ? '1.3.0' : '1.2.0';
       return Response.json({ versions: [{ version, protocols: ['6.0'] }] });
     }
-    if (/\/download\//.test(url)) return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: createHash('sha256').update(archive).digest('hex') });
+    if (/\/download\//.test(url)) {
+      const checksum = createHash('sha256').update(archive).digest('hex');
+      const signed = await signRegistryManifest(`${checksum}  demo.zip\n`);
+      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: checksum,
+        shasums_url: 'https://packages.example.test/sums', shasums_signature_url: 'https://packages.example.test/sums.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] } });
+    }
+    if (url === 'https://packages.example.test/sums') return new Response(createHash('sha256').update(archive).digest('hex') + '  demo.zip\n');
+    if (url === 'https://packages.example.test/sums.sig') {
+      const checksum = createHash('sha256').update(archive).digest('hex');
+      return new Response((await signRegistryManifest(`${checksum}  demo.zip\n`)).signature);
+    }
     if (url === 'https://packages.example.test/demo.zip') return new Response(archive);
     throw new Error(`Unexpected registry fixture request ${url}`);
   });
@@ -198,6 +224,8 @@ test('validates network-mirror archive hashes and supports packages without mirr
       [`${os}_${architecture}`]: { url: 'https://packages.example.test/demo.zip', hashes },
     } });
     if (url === 'https://packages.example.test/demo.zip') return new Response(providerArchive);
+    if (url === 'https://packages.example.test/sums') return new Response(`${archiveHash}  demo.zip\n`);
+    if (url === 'https://packages.example.test/sums.sig') return new Response((await signRegistryManifest(`${archiveHash}  demo.zip\n`)).signature);
     throw new Error(`Unexpected network mirror fixture request ${url}`);
   });
 
@@ -249,9 +277,14 @@ test('follows safe registry redirects and rejects missing, insecure, and excessi
       return Response.json({ versions: [{ version: '1.2.0', protocols: ['6.0'], platforms: [{ os, arch: architecture }] }] });
     }
     if (url === `https://${source.split('/')[0]}/v1/example/demo/1.2.0/download/${os}/${architecture}`) {
-      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: archiveHash });
+      const signed = await signRegistryManifest(`${archiveHash}  demo.zip\n`);
+      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: archiveHash,
+        shasums_url: 'https://packages.example.test/sums', shasums_signature_url: 'https://packages.example.test/sums.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] } });
     }
     if (url === 'https://packages.example.test/demo.zip') return new Response(providerArchive);
+    if (url === 'https://packages.example.test/sums') return new Response(`${archiveHash}  demo.zip\n`);
+    if (url === 'https://packages.example.test/sums.sig') return new Response((await signRegistryManifest(`${archiveHash}  demo.zip\n`)).signature);
     throw new Error(`Unexpected registry fixture request ${url}`);
   });
 
@@ -280,9 +313,14 @@ test('uses the implied direct registry method when no installation block is conf
       return Response.json({ versions: [{ version: '1.2.0', protocols: ['6.0'], platforms: [{ os, arch: architecture }] }] });
     }
     if (url === `https://${registryHost}/v1/example/demo/1.2.0/download/${os}/${architecture}`) {
-      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: archiveHash });
+      const signed = await signRegistryManifest(`${archiveHash}  demo.zip\n`);
+      return Response.json({ filename: 'demo.zip', download_url: 'https://packages.example.test/demo.zip', shasum: archiveHash,
+        shasums_url: 'https://packages.example.test/sums', shasums_signature_url: 'https://packages.example.test/sums.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] } });
     }
     if (url === 'https://packages.example.test/demo.zip') return new Response(providerArchive);
+    if (url === 'https://packages.example.test/sums') return new Response(`${archiveHash}  demo.zip\n`);
+    if (url === 'https://packages.example.test/sums.sig') return new Response((await signRegistryManifest(`${archiveHash}  demo.zip\n`)).signature);
     throw new Error(`Unexpected registry fixture request ${url}`);
   });
   await installProviderRequirements([requirement], { directory });
@@ -415,14 +453,11 @@ test('reports provider cache paths that loop through a symlink', async (t) => {
   writeFileSync(join(packageDirectory, providerExecutable), 'provider package');
   const cache = join(directory, 'plugin-cache');
   mkdirSync(cache);
-  symlinkSync(join(cache, 'registry.example.test'), join(cache, 'registry.example.test'), 'dir');
   process.env.TF_PLUGIN_CACHE_DIR = cache;
-  await assert.rejects(lockProviderRequirements([requirement], {
-    directory,
-    filesystemMirror: mirror,
-    platforms: [target],
-    enablePluginCache: true,
-  }), (error) => error.code === 'ELOOP');
+  const options = { directory, filesystemMirror: mirror, platforms: [target], enablePluginCache: true };
+  await lockProviderRequirements([requirement], options);
+  symlinkSync(join(cache, 'registry.example.test'), join(cache, 'registry.example.test'), 'dir');
+  await assert.rejects(lockProviderRequirements([requirement], options), (error) => error.code === 'ELOOP');
 });
 
 test('treats a missing filesystem mirror as empty and reports unreadable paths', async (t) => {

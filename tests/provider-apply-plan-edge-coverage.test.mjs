@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import test from 'node:test';
 import { loadConfiguration } from '../dist/config/loader.js';
 import { applyProviderExecutionPlan } from '../dist/operations/provider-apply.js';
 import { buildProviderExecutionPlan } from '../dist/operations/provider-planning.js';
-import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
+import { decodeDynamicValue, encodeDynamicValue } from '../dist/providers/dynamic-value.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 import { dynamicType, objectValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 
@@ -24,6 +25,7 @@ function executablePath(directory, providerExecutable = provider) {
   const quote = (value) => value.replaceAll("'", "'\\''");
   const executable = join(providerDirectory, `terraform-provider-example_v0.1.0${os === 'windows' ? '.exe' : ''}`);
   writeFileSync(executable, `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(providerExecutable)}' "$@"\n`, { mode: 0o755 });
+  lockProviderFixture(directory, source);
   return executable;
 }
 
@@ -277,6 +279,49 @@ test('uses provider destroy planning during replacement and rejects deferred or 
       created.state,
       async () => {},
     )), /planned a non-null state while destroying example_item\.item/u);
+  });
+});
+
+test('keeps a planned replacement when an upstream value resolves unchanged', { skip }, async (t) => {
+  await withEnvironment({ ...fixtureEnvironment, TF_IDENTITY_FIXTURE_REPLACE_ON_NAME: '1' }, async () => {
+    const project = await createPlan(t, `resource "terraform_data" "source" {
+  input = "unchanged"
+  triggers_replace = "one"
+}
+resource "example_item" "item" { name = terraform_data.source.output }
+`);
+    const created = parseStateFile(await applyProviderExecutionPlan(project.plan, project.initialState, async () => {}));
+    assert.ok(created.state);
+    const main = join(project.directory, 'main.tf');
+    writeFileSync(main, readFileSync(main, 'utf8').replace('triggers_replace = "one"', 'triggers_replace = "two"'));
+    const configuration = await loadConfiguration(project.directory);
+    const replacement = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile: join(project.directory, 'terraform.tfstate'),
+      configuration,
+      state: created.state,
+    });
+    assert.equal(replacement.provider_operations[0].action, 'replace');
+    const applied = JSON.parse(await applyProviderExecutionPlan(replacement, created.state, async () => {}));
+    assert.equal(applied.resources.find((resource) => resource.type === 'example_item')?.instances[0]?.attributes.name, 'unchanged');
+  });
+});
+
+test('saves only referenced provider resources in expression scopes', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, `locals { selected = example_item.source.id }
+resource "example_item" "source" { name = "source" }
+resource "example_item" "unused" { name = "unused" }
+resource "example_item" "consumer" { name = local.selected }
+`);
+    const consumer = project.plan.provider_operations.find((operation) => operation.resource_name === 'consumer');
+    assert.ok(consumer);
+    const scope = decodeDynamicValue({ msgpack: Buffer.from(consumer.resource_scope, 'base64') }, { kind: 'dynamic' }).value;
+    assert.deepEqual([...scope.get('example_item').value.keys()], ['source']);
+    assert.equal(consumer.provider_config_scope, undefined);
+    const applied = JSON.parse(await applyProviderExecutionPlan(JSON.parse(JSON.stringify(project.plan)), project.initialState, async () => {}));
+    assert.equal(applied.resources.find((resource) => resource.name === 'consumer').instances[0].attributes.name, 'id-source');
   });
 });
 

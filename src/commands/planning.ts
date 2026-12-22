@@ -1293,6 +1293,7 @@ function hasConditionChecks(plan: ExecutionPlan): boolean {
 
 function hasPendingApplyWork(plan: ExecutionPlan): boolean {
   return plan.native_refreshed_state === true || plan.moved_state !== undefined || (plan.provider_ephemeral_operations?.length ?? 0) > 0
+    || (plan.dependency_state_updates?.length ?? 0) > 0
     || (plan.provider_data_operations?.length ?? 0) > 0 || (plan.provider_data_removals?.length ?? 0) > 0
     || (plan.provider_operations ?? []).some((operation) => operation.refresh_only);
 }

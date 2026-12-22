@@ -30,14 +30,13 @@ function sequenceEnd(source: string, start: number, nesting: number): number {
     } else if (source.startsWith('<<', index)) {
       const heredoc = /^<<(-?)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n/u.exec(source.slice(index));
       if (heredoc?.[2]) {
-        const indented = heredoc[1] === '-';
         let lineStart = index + heredoc[0].length;
         let found = false;
         while (lineStart < source.length) {
           const newline = source.indexOf('\n', lineStart);
           const lineEnd = newline < 0 ? source.length : newline;
           const line = source.slice(lineStart, lineEnd).replace(/\r$/u, '');
-          if ((indented ? line.trimStart() : line) === heredoc[2]) {
+          if (line.trim() === heredoc[2]) {
             index = lineEnd - 1;
             found = true;
             break;

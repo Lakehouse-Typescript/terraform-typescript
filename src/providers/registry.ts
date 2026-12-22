@@ -1,14 +1,14 @@
-import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, platform, tmpdir } from 'node:os';
-import { dirname, join, posix, relative, resolve, sep } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { OpenPgpApi } from './openpgp-types.js';
 import { extractArchive } from '../files/archive.js';
 import { credentialForHost, loadTerraformCliConfiguration, providerMethodMatches, type ProviderInstallationMethod, type TerraformCliConfiguration } from './cli-config.js';
 import { renderProviderLockFile } from './lock-format.js';
+import { hashDirectory, hashFile } from './package-hash.js';
 import { findInstalledProvider, normalizeProviderSource, readLockedProviderSelections, type InstalledProvider, type LockedProviderSelection, type ProviderRequirement } from './schema.js';
 
 interface RegistryVersion {
@@ -249,7 +249,7 @@ export async function installProviderRequirements(
 
     const constraints = requirement.constraints;
     const installedFromLock = !options.upgrade && previous
-      ? await findInstalledProvider(directory, source, previous.version)
+      ? await findInstalledProvider(directory, source, previous.version, true)
       : undefined;
     if (previous && installedFromLock && await installedPackageMatchesLock(installedFromLock, previous)) {
       if (constraints && !versionSatisfies(installedFromLock.version, constraints)) {
@@ -373,13 +373,16 @@ export async function lockProviderRequirements(
       }
       selectedVersion = selected.version;
 
-      const cachedDirectory = options.enablePluginCache && providerCacheDirectory
+      const cachedDirectory = options.enablePluginCache && !options.installPackages && previous && providerCacheDirectory
         ? await providerCachePackageDirectory(providerCacheDirectory, source, selected.version, target)
         : undefined;
       if (cachedDirectory) {
-        hashes.add(`h1:${await hashDirectory(cachedDirectory)}`);
-        packageCount += 1;
-        continue;
+        const hash = `h1:${await hashDirectory(cachedDirectory)}`;
+        if (previous?.hashes.includes(hash)) {
+          hashes.add(hash);
+          packageCount += 1;
+          continue;
+        }
       }
 
       const dataDirectory = process.env.TF_DATA_DIR
@@ -400,6 +403,10 @@ export async function lockProviderRequirements(
           architecture: target.architecture,
           cliConfiguration,
         });
+        const actualHashes = await providerPackageHashes(stagedPlatform, archiveFilename, selected.packageSource);
+        if (previous && !packageMatchesLock(actualHashes, previous)) {
+          throw new Error(`Provider package ${JSON.stringify(source)} ${selected.version} does not match any checksum in .terraform.lock.hcl.`);
+        }
         const executable = await findProviderExecutable(stagedPlatform, type, target.os);
         if (!executable) {
           throw new Error(`Provider package ${source} ${selected.version} does not contain a provider executable for ${target.os}_${target.architecture}.`);
@@ -441,9 +448,17 @@ export async function installedPackageMatchesLock(
   return selection.hashes.includes(`h1:${packageHash}`);
 }
 
-function packageMatchesLock(selection: LockedProviderSelection, lock: LockedProviderSelection): boolean {
-  if (lock.hashes.length === 0) return false;
-  return lock.hashes.some((hash) => selection.hashes.includes(hash));
+function packageMatchesLock(actualHashes: readonly string[], lock: LockedProviderSelection): boolean {
+  return lock.hashes.some((hash) => actualHashes.includes(hash));
+}
+
+async function providerPackageHashes(
+  directory: string, archive: string, source: ProviderPackageSource,
+): Promise<string[]> {
+  return [
+    `h1:${await hashDirectory(directory)}`,
+    ...(source.kind === 'filesystem-unpacked' ? [] : [`zh:${await hashFile(archive)}`]),
+  ];
 }
 
 async function installFromConfiguredSources(
@@ -492,7 +507,8 @@ async function installFromConfiguredSources(
       architecture,
       cliConfiguration: options.cliConfiguration,
     });
-    if (options.locked && !packageMatchesLock({ source, version: selected.version, hashes: packageHashes }, options.locked)) {
+    const actualHashes = await providerPackageHashes(stagedPlatform, archiveFilename, selected.packageSource);
+    if (options.locked && !packageMatchesLock(actualHashes, options.locked)) {
       throw new Error(`Provider package ${JSON.stringify(source)} ${selected.version} does not match any checksum in .terraform.lock.hcl.`);
     }
 
@@ -502,8 +518,7 @@ async function installFromConfiguredSources(
       const executableStat = await stat(executable);
       await chmod(executable, (executableStat.mode & 0o777) | 0o111);
     }
-    const packageHash = await hashDirectory(stagedPlatform);
-    const hashes = [...new Set([...packageHashes, `h1:${packageHash}`])].sort();
+    const hashes = [...new Set([...packageHashes, ...actualHashes])].sort();
 
     await installStagedPlatform(stagedPlatform, providerRoot, selected.version, `${os}_${architecture}`);
     const installed = await findInstalledProvider(options.directory, source, selected.version);
@@ -898,7 +913,7 @@ async function installProviderPackage(
     const archiveHash = await hashFile(options.archiveFilename);
     const packageHash = await hashDirectory(options.stagedPlatform);
     verifyProviderArchiveHashes(expectedHashes, archiveHash, packageHash, options.source, selected.version);
-    hashes = [...expectedHashes, `zh:${archiveHash}`, `h1:${packageHash}`];
+    hashes = [`zh:${archiveHash}`, `h1:${packageHash}`];
     return [...new Set(hashes)].sort();
   } else {
     const [, namespace, providerType] = options.source.split('/');
@@ -981,8 +996,8 @@ function parseProviderDownload(value: unknown, source: string, version: string):
   const shasum = item.shasum as string;
   if (!/^[a-fA-F0-9]{64}$/.test(shasum)) throw new Error(`Registry returned an invalid SHA-256 checksum for ${source} ${version}.`);
   const signingKeys = extractSigningKeys(item.signing_keys);
-  if (typeof item.shasums_signature_url === 'string' && typeof item.shasums_url !== 'string') {
-    throw new Error(`Registry supplied a checksum signature without a checksum manifest for ${source} ${version}.`);
+  if (typeof item.shasums_url !== 'string' || typeof item.shasums_signature_url !== 'string') {
+    throw new Error(`Provider registry must supply a signed checksum manifest for ${source} ${version}.`);
   }
   return {
     filename,
@@ -1197,36 +1212,6 @@ async function installStagedPlatform(stagedPlatform: string, providerRoot: strin
     }
     throw error;
   }
-}
-
-async function hashFile(filename: string): Promise<string> {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(filename)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
-}
-
-async function hashDirectory(directory: string): Promise<string> {
-  const files: string[] = [];
-  async function walk(current: string): Promise<void> {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      const filename = join(current, entry.name);
-      if (entry.isDirectory()) await walk(filename);
-      else if (entry.isFile()) files.push(filename);
-      else throw new Error(`Provider package contains an unsupported filesystem entry at ${filename}.`);
-    }
-  }
-  await walk(directory);
-  files.sort((left, right) => Buffer.compare(
-    Buffer.from(relative(directory, left).split(sep).join('/')),
-    Buffer.from(relative(directory, right).split(sep).join('/')),
-  ));
-  const records: string[] = [];
-  for (const filename of files) {
-    const digest = await hashFile(filename);
-    const name = relative(directory, filename).split(sep).join('/');
-    records.push(`${digest}  ${name}\n`);
-  }
-  return createHash('sha256').update(records.join('')).digest('base64');
 }
 
 async function writeProviderLockFile(directory: string, selections: ReadonlyMap<string, LockedProviderSelection>): Promise<void> {

@@ -1,3 +1,4 @@
+import { signRegistryManifest } from './fixtures/signed-registry.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -577,10 +578,18 @@ test('locks origin packages for both Linux platforms and upgrades selections', a
       const archive = writeZipArchive(new Map([['terraform-provider-demo_v' + version, Buffer.from(filename)]]));
       archives.set(filename, archive);
       const shasum = createHash('sha256').update(archive).digest('hex');
+      const signed = await signRegistryManifest(shasum + '  ' + filename + '\n');
       return Response.json({ filename, shasum, download_url: 'https://packages.example.test/' + filename,
-        shasums_url: 'https://packages.example.test/' + filename + '.sum' });
+        shasums_url: 'https://packages.example.test/' + filename + '.sum',
+        shasums_signature_url: 'https://packages.example.test/' + filename + '.sum.sig',
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] } });
     }
     const filename = address.pathname.slice(1);
+    if (filename.endsWith('.sum.sig')) {
+      const archiveName = filename.slice(0, -8);
+      const contents = createHash('sha256').update(archives.get(archiveName)).digest('hex') + '  ' + archiveName + '\n';
+      return new Response((await signRegistryManifest(contents)).signature);
+    }
     if (filename.endsWith('.sum')) {
       const archiveName = filename.slice(0, -4);
       return new Response(createHash('sha256').update(archives.get(archiveName)).digest('hex') + '  ' + archiveName + '\n');

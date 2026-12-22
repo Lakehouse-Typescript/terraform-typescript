@@ -1,5 +1,6 @@
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import { formatHcl } from '../hcl/formatter.js';
@@ -43,7 +44,12 @@ export async function fmtCommand(args: readonly string[], kind: FormatKind = 'te
   }
 
   if (options.targets.length === 1 && options.targets[0] === '-') {
-    const source = readFileSync(0, 'utf8');
+    const bytes = readFileSync(0);
+    if (!isUtf8(bytes)) {
+      process.stderr.write('Invalid character encoding. All input files must be UTF-8 encoded.\n');
+      return 2;
+    }
+    const source = bytes.toString('utf8');
     const result = formatHcl(source, '<stdin>');
     if (reportDiagnostics(result.diagnostics)) return 2;
     const changed = result.formatted !== source;
@@ -71,7 +77,12 @@ export async function fmtCommand(args: readonly string[], kind: FormatKind = 'te
   for (const filename of [...new Set(files)].sort((left, right) => left.localeCompare(right))) {
     let source: string;
     try {
-      source = await readFile(filename, 'utf8');
+      const bytes = await readFile(filename);
+      if (!isUtf8(bytes)) {
+        process.stderr.write(`Error formatting ${filename}: Invalid character encoding. All input files must be UTF-8 encoded.\n`);
+        return 2;
+      }
+      source = bytes.toString('utf8');
     } catch (error) {
       process.stderr.write(`Error reading ${filename}: ${message(error)}\n`);
       return 2;

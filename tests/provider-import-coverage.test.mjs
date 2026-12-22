@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -77,6 +78,7 @@ test('covers provider resource import replies and state outcomes', { skip: proce
   writeFileSync(join(protocol5Directory, 'terraform-provider-example_v0.2.0'),
     `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(protocol5Fixture)}' "$@"\n`, { mode: 0o755 });
 
+  lockProviderFixture(directory, source);
   const invoke = (mode = 'success', overrides = {}, environment = {}) => withEnvironment({
     TF_DATA_DIR: '.terraform',
     TF_IDENTITY_FIXTURE_IMPORT_MODE: mode === 'success' ? undefined : mode,
@@ -135,9 +137,11 @@ test('covers provider resource import replies and state outcomes', { skip: proce
 
   await rejects('success', /started protocol 6, but import requires 5/u, { operation: { protocol_version: 5 } });
   await withEnvironment({ TF_DATA_DIR: '.terraform' }, async () => {
+    lockProviderFixture(directory, source, '0.2.0');
     await assert.rejects(importProviderResourceState(directory, operation({
       provider_version: '0.2.0', protocol_version: 5,
     }), { identity: knownIdentity }, state()), /uses protocol 5; identity imports require protocol 6/u);
+    lockProviderFixture(directory, source);
   });
   await assert.rejects(importProviderResourceState(join(directory, 'missing-provider-directory'), operation(), 'id-one', state()),
     /is not installed for this platform/u);

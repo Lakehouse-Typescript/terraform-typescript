@@ -5,7 +5,7 @@ import { builtinTerraformProviderSchema } from '../providers/builtin-terraform-s
 import { evaluateProviderBlock } from '../providers/configuration.js';
 import { encodeDynamicValue } from '../providers/dynamic-value.js';
 import { prepareProviderConfiguration, startProviderPlugin, type ProviderPluginConnection } from '../providers/process.js';
-import { builtinTerraformProviderSource, findInstalledProvider, readLockedProviderVersions } from '../providers/schema.js';
+import { builtinTerraformProviderSource, findVerifiedInstalledProvider, readLockedProviderVersions } from '../providers/schema.js';
 import { parseProviderProtocolSchema, type ProviderBlockSchema } from '../providers/schema-model.js';
 import type { TerraformValue } from '../runtime/value.js';
 
@@ -34,7 +34,7 @@ export async function validateStackProviderConfigurations(
           if (source === builtinTerraformProviderSource) {
             runtimes.set(source, { schema: parseProviderProtocolSchema(builtinTerraformProviderSchema).provider });
           } else {
-            const installed = await findInstalledProvider(directory, source, locked.get(source));
+            const installed = await findVerifiedInstalledProvider(directory, source, locked.get(source));
             if (!installed) throw new Error('The provider has no installed executable for this platform. Run terraform stacks init.');
             const connection = await startProviderPlugin(installed.executable);
             connections.push(connection);

@@ -1,4 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
+import { isUtf8 } from 'node:buffer';
 import { join } from 'node:path';
 import type { Diagnostic } from '../hcl/diagnostic.js';
 import { parseHclJson, type JsonValue } from '../hcl/json.js';
@@ -44,7 +45,18 @@ export async function loadConfiguration(
 
   for (const filename of filenames) {
     const fullPath = join(directory, filename);
-    const source = await readFile(fullPath, 'utf8');
+    const bytes = await readFile(fullPath);
+    if (!isUtf8(bytes)) {
+      const diagnostic: Diagnostic = {
+        severity: 'error',
+        summary: 'Invalid character encoding',
+        detail: `Configuration file ${JSON.stringify(filename)} must be UTF-8 encoded.`,
+      };
+      files.push({ filename, format: filename.endsWith('.tf.json') ? 'json' : 'hcl', diagnostics: [diagnostic] });
+      diagnostics.push(diagnostic);
+      continue;
+    }
+    const source = bytes.toString('utf8');
     if (filename.endsWith('.tf.json')) {
       const parsed = parseHclJson(source, filename);
       const parseResult = decodeJsonConfiguration(parsed.value, filename);

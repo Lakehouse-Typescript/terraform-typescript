@@ -1,12 +1,13 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir, platform, arch } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { loadConfiguration, type ConfigurationLoadResult } from '../config/loader.js';
 import { installModuleTree } from '../modules/installer.js';
 import type { Block, Expression } from '../hcl/ast.js';
 import { parseHcl } from '../hcl/parser.js';
 import { startProviderPlugin } from './process.js';
 import { builtinTerraformProviderSchema } from './builtin-terraform-schema.js';
+import { hashDirectory } from './package-hash.js';
 
 export const builtinTerraformProviderSource = 'terraform.io/builtin/terraform';
 
@@ -64,7 +65,7 @@ export async function providersSchemaCommand(args: readonly string[] = []): Prom
         providerSchemas[source] = builtinTerraformProviderSchema;
         continue;
       }
-      const installed = await findInstalledProvider(options.directory, source, lockedVersions.get(source));
+      const installed = await findVerifiedInstalledProvider(options.directory, source, lockedVersions.get(source));
       if (!installed) throw new Error(`Provider ${JSON.stringify(source)} has no installed executable for ${providerOs()}_${providerArch()}.`);
       const plugin = await startProviderPlugin(installed.executable);
       try {
@@ -289,14 +290,37 @@ export function parseLockedProviderSelections(source: string): Map<string, Locke
   return selections;
 }
 
-export async function findInstalledProvider(directory: string, source: string, lockedVersion?: string): Promise<InstalledProvider | undefined> {
+export async function findVerifiedInstalledProvider(
+  directory: string, source: string, expectedVersion?: string,
+): Promise<InstalledProvider | undefined> {
+  source = normalizeProviderSource(source);
+  const selection = (await readLockedProviderSelections(directory)).get(source);
+  if (!selection) {
+    if (!await findInstalledProvider(directory, source, expectedVersion, true)) return undefined;
+    throw new Error(`Provider ${JSON.stringify(source)} has no dependency lock entry. Run init to install and lock it.`);
+  }
+  if (expectedVersion && selection.version !== expectedVersion) {
+    throw new Error(`Provider ${JSON.stringify(source)} is locked to ${selection.version}, but ${expectedVersion} is required. Run init to update the dependency selection.`);
+  }
+  const installed = await findInstalledProvider(directory, source, selection.version, true);
+  if (!installed) return undefined;
+  const actual = `h1:${await hashDirectory(dirname(installed.executable))}`;
+  if (!selection.hashes.includes(actual)) {
+    throw new Error(`Installed provider ${JSON.stringify(source)} ${selection.version} does not match .terraform.lock.hcl. Run init to reinstall it.`);
+  }
+  return installed;
+}
+
+export async function findInstalledProvider(
+  directory: string, source: string, lockedVersion?: string, projectOnly = false,
+): Promise<InstalledProvider | undefined> {
   source = normalizeProviderSource(source);
   const platformDirectory = `${providerOs()}_${providerArch()}`;
   const sourcePath = source.split('/');
   const roots = [
     join(resolve(directory, process.env.TF_DATA_DIR ?? '.terraform'), 'providers'),
-    ...(process.env.TF_PLUGIN_CACHE_DIR ? [resolve(process.env.TF_PLUGIN_CACHE_DIR)] : []),
-    join(homedir(), '.terraform.d', 'plugins'),
+    ...(!projectOnly && process.env.TF_PLUGIN_CACHE_DIR ? [resolve(process.env.TF_PLUGIN_CACHE_DIR)] : []),
+    ...(!projectOnly ? [join(homedir(), '.terraform.d', 'plugins')] : []),
   ];
   const versions: InstalledProvider[] = [];
   for (const root of roots) {

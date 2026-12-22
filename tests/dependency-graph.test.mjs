@@ -89,6 +89,32 @@ output "result" { value = example_item.this.id }
   assert.ok(graph.nodes.has('module.child["b"].example_item.this'));
 });
 
+test('includes template references and omits variable validation self-edges', async (t) => {
+  const directory = project(t, `
+variable "name" {
+  default = "value"
+  validation {
+    condition = length(var.name) > 0
+    error_message = "Name is required."
+  }
+}
+resource "example_item" "source" { name = var.name }
+resource "example_item" "quoted" {
+  name = "prefix-\${example_item.source.id}"
+}
+resource "example_item" "heredoc" {
+  content = <<-EOT
+    value: \${example_item.source.id}
+  EOT
+}
+resource "example_item" "qualified" { name = resource.example_item.source.id }
+`);
+  const graph = buildDependencyGraph(await loadConfiguration(directory));
+  for (const name of ['quoted', 'heredoc', 'qualified']) edge(graph, 'example_item.source', `example_item.${name}`, 'reference');
+  assert.ok(!graph.edges.some((item) => item.dependency === 'var.name' && item.dependent === 'var.name'));
+  assert.deepEqual(findDependencyCycles(graph), []);
+});
+
 test('reports cycles and escapes graph labels', () => {
   const nodes = new Map(['a', 'b', 'c', 'x'].map((address) => [address, {
     address, kind: 'test', label: address === 'a' ? 'a "<&|>\nnext' : address,

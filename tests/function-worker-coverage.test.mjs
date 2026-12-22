@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,6 +27,7 @@ function installProvider(directory) {
     `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(providerFixture)} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(directory, '.terraform.lock.hcl'),
     'provider "registry.terraform.io/example/example" {\n  version = "0.1.0"\n}\n');
+  lockProviderFixture(directory);
 }
 
 function makeDirectory(t, name) {

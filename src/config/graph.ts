@@ -1,5 +1,5 @@
 import type { Attribute, Block, Body, BodyItem, Expression, TraversalExpression } from '../hcl/ast.js';
-import { dynamicBlockIterator } from '../hcl/references.js';
+import { dynamicBlockIterator, referencesInExpression } from '../hcl/references.js';
 import type { ConfigurationLoadResult } from './loader.js';
 import type { ModuleNode } from '../modules/installer.js';
 import {
@@ -114,6 +114,7 @@ export function buildModuleDependencyGraph(
     nodes.set(node.address, node);
   };
   const addEdge = (dependency: string, dependent: string, reason: string): void => {
+    if (dependency === dependent && nodes.get(dependent)?.kind === 'variable') return;
     const key = `${dependency}\u0000${dependent}`;
     if (!edges.has(key)) edges.set(key, { dependency, dependent, reason });
   };
@@ -527,7 +528,7 @@ function graphReferenceInstanceSuffix(
 ): string | undefined {
   let stepIndex: number | undefined;
   if (reference.root === 'module') stepIndex = 1;
-  else if (reference.root === 'data' || reference.root === 'ephemeral' || reference.root === 'action') stepIndex = 2;
+  else if (reference.root === 'data' || reference.root === 'ephemeral' || reference.root === 'action' || reference.root === 'resource') stepIndex = 2;
   else if (!['local', 'var', 'output', 'check', 'provider', 'terraform', 'path', 'count', 'each', 'self']
     .includes(reference.root)) stepIndex = 1;
   if (stepIndex === undefined) return undefined;
@@ -607,57 +608,16 @@ function addBodyEdges(
 }
 
 function walkExpression(expression: Expression, visit: (reference: TraversalExpression) => void): void {
-  switch (expression.kind) {
-    case 'traversal':
-      visit(expression);
-      for (const step of expression.steps) if (step.kind === 'index') walkExpression(step.expression, visit);
-      return;
-    case 'access':
-      walkExpression(expression.expression, visit);
-      for (const step of expression.steps) if (step.kind === 'index') walkExpression(step.expression, visit);
-      return;
-    case 'tuple':
-      for (const item of expression.items) walkExpression(item, visit);
-      return;
-    case 'object':
-      for (const item of expression.items) {
-        walkExpression(item.key, visit);
-        walkExpression(item.value, visit);
-      }
-      return;
-    case 'call':
-      for (const argument of expression.arguments) walkExpression(argument.expression, visit);
-      return;
-    case 'unary':
-      walkExpression(expression.operand, visit);
-      return;
-    case 'binary':
-      walkExpression(expression.left, visit);
-      walkExpression(expression.right, visit);
-      return;
-    case 'conditional':
-      walkExpression(expression.condition, visit);
-      walkExpression(expression.whenTrue, visit);
-      walkExpression(expression.whenFalse, visit);
-      return;
-    case 'for':
-      walkExpression(expression.collection, visit);
-      if (expression.keyExpression) walkExpression(expression.keyExpression, visit);
-      walkExpression(expression.valueExpression, visit);
-      if (expression.condition) walkExpression(expression.condition, visit);
-      return;
-    case 'group':
-      walkExpression(expression.expression, visit);
-      return;
-    case 'literal':
-    case 'variable':
-      return;
-  }
+  for (const reference of referencesInExpression(expression)) visit(reference);
 }
 
 function dependencyAddress(reference: TraversalExpression): string | undefined {
   const first = reference.steps[0];
   if (first?.kind !== 'attribute') return undefined;
+  if (reference.root === 'resource') {
+    const second = reference.steps[1];
+    return second?.kind === 'attribute' ? `${first.name}.${second.name}` : undefined;
+  }
   if (reference.root === 'local' || reference.root === 'var' || reference.root === 'module'
     || reference.root === 'data' || reference.root === 'ephemeral' || reference.root === 'action'
     || reference.root === 'output' || reference.root === 'check') {
