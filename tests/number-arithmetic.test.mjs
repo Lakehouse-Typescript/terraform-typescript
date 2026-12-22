@@ -45,12 +45,15 @@ test('calculates signed arithmetic and integer rounding', () => {
   assert.throws(() => divideNumbers(parse('0'), parse('0')), /undefined/);
   assert.throws(() => divideNumbers(parse('Inf'), parse('Inf')), /undefined/);
   assert.throws(() => moduloNumbers(parse('Inf'), parse('2')), /undefined/);
+  assert.throws(() => moduloNumbers(parse('2'), parse('Inf')), /undefined/);
 });
 
 test('compares values and converts whole numbers and fractions', () => {
   for (const [left, right, expected] of [['-Inf', '0', -1], ['Inf', '-Inf', 1], ['1.5', '1.25', 1], ['-0', '0', 0]]) {
     assert.equal(compareNumbers(parse(left), parse(right)), expected);
   }
+  assert.equal(compareNumbers(parse('Inf'), parse('Inf')), 0);
+  assert.equal(compareNumbers(parse('-Inf'), parse('-Inf')), 0);
   assert.equal(numbersEqual(parse('1.50'), parse('1.5')), true);
   assert.equal(numbersEqual(parse('Inf'), parse('+inf')), true);
   assert.equal(numbersEqual(parse('1'), parse('1.0001')), false);
@@ -68,9 +71,13 @@ test('round-trips floating-point limits and formats significant digits', () => {
   }
   assert.throws(() => numberFromFloat64(NaN), /not a number/);
   assert.equal(numberToJs(parse('1e400')), Infinity);
+  assert.equal(numberToJs(parse('-1e400')), -Infinity);
+  assert.equal(numberToJs(parse('1e-400')), 0);
   assert.ok(Object.is(numberToJs(parse('-1e-400')), -0));
   for (const [source, precision, expected] of [
     ['12345', 3, '1.23e+04'], ['0.000012345', 3, '1.23e-05'],
     ['-0.125', 3, '-0.125'], ['999.9', 3, '1e+03'], ['0', 3, '0'], ['Inf', 3, '+Inf'],
   ]) assert.equal(numberToSignificantString(parse(source), precision), expected);
+  assert.equal(numberToString(parse('-0'), 10), '0');
+  assert.equal(numberToString(addNumbers(numberFromFloat64(0.1), numberFromFloat64(0.2))), '0.30000000000000004');
 });

@@ -130,7 +130,7 @@ export function fixtureFetch(read, save) {
           'is-destroy': run.attributes['is-destroy'], 'refresh-only': run.attributes['refresh-only'],
           actions: { 'is-confirmable': confirmable, 'is-discardable': confirmable, 'is-cancelable': run.status === 'pending' } },
           relationships: { workspace: { data: { id: run.workspace, type: 'workspaces' } },
-            plan: { data: { id: 'plan-' + run.id, type: 'plans' } },
+            plan: { data: state.omitRunPlan ? null : { id: 'plan-' + run.id, type: 'plans' } },
             apply: { data: run.status === 'applied' ? { id: 'apply-' + run.id, type: 'applies' } : null } } } });
       }
     }

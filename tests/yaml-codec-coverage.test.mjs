@@ -84,3 +84,21 @@ test('encodes block strings and escapes values that cannot use block syntax', ()
     assert.equal(decodeTerraformYaml(encoded).value, value, JSON.stringify(value));
   }
 });
+
+test('covers YAML document, tag, numeric, boolean, and mapping-key boundaries', () => {
+  assert.equal(decodeTerraformYaml('---\n').state, 'null');
+  assert.throws(() => decodeTerraformYaml(''), /expecting value/);
+  assert.throws(() => decodeTerraformYaml('items: [one'), /unexpected end|flow sequence|expected/i);
+  assert.throws(() => decodeTerraformYaml('!!map [one]'), /can.t interpret sequence/);
+  assert.throws(() => decodeTerraformYaml('!!seq {one: two}'), /can.t interpret mapping/);
+  assert.equal(toJsonText(decodeTerraformYaml('empty:\n')), '{"empty":null}');
+  assert.throws(() => decodeTerraformYaml('null: value'), /mapping key cannot be null/);
+  assert.throws(() => decodeTerraformYaml('.NaN'), /NaN is not supported/);
+
+  const scalars = decodeTerraformYaml('yes: on\nno: off\ninteger: !!int 0xFFFFFFFFFFFFFFFF\nnegative: !!int -0x8000000000000000\n');
+  assert.equal(toJsonText(scalars), '{"true":true,"false":false,"integer":18446744073709551615,"negative":-9223372036854775808}');
+  assert.equal(decodeTerraformYaml('.inf').value.numerator, 1n);
+  assert.equal(decodeTerraformYaml('!!float +.Inf').value.numerator, 1n);
+  assert.throws(() => decodeTerraformYaml('!!int 0x10000000000000000'), /cannot parse/);
+  assert.throws(() => decodeTerraformYaml('!!int invalid'), /cannot parse/);
+});

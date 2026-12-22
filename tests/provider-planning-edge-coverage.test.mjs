@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildProviderExecutionPlanWithOutputs } from '../dist/operations/provider-planning.js';
 import { parseHcl } from '../dist/hcl/parser.js';
-import { objectValue } from '../dist/runtime/value.js';
+import { dynamicType, objectValue, stringValue, unknownValue } from '../dist/runtime/value.js';
 import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 
@@ -332,6 +332,105 @@ test('rebuilds remote-state values from singleton, indexed, and deposed state', 
   assert.equal(result.dataValues.has('data.terraform_remote_state.invalid_attributes'), false);
 });
 
+test('reads missing or incomplete cached remote state and reuses known cached values', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-remote-state-cache-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'remote.tfstate'), JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: 'remote-state-cache',
+    outputs: { name: { value: 'from-file', type: 'string' } },
+    resources: [],
+  }));
+  const parsed = parseHcl([
+    'data "terraform_remote_state" "item" {',
+    '  backend = "local"',
+    '  config = { path = "remote.tfstate" }',
+    '}',
+    '',
+  ].join('\n'), 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const build = (cachedValue) => buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    ...(cachedValue ? { providerDataValues: new Map([['data.terraform_remote_state.item', cachedValue]]) } : {}),
+  });
+  const remoteValue = (outputs) => objectValue(new Map([
+    ['backend', stringValue('local')],
+    ['config', objectValue(new Map([['path', stringValue('remote.tfstate')]]))],
+    ['defaults', objectValue(new Map())],
+    ['outputs', outputs],
+    ['workspace', stringValue('default')],
+  ]));
+
+  const fresh = await build(undefined);
+  assert.equal(fresh.dataValues.get('data.terraform_remote_state.item').value.get('outputs').value.get('name').value, 'from-file');
+  assert.deepEqual(fresh.plan.data_reads ?? [], []);
+
+  const cached = await build(remoteValue(objectValue(new Map([['name', stringValue('cached')]]))));
+  assert.equal(cached.dataValues.get('data.terraform_remote_state.item').value.get('outputs').value.get('name').value, 'cached');
+  assert.deepEqual(cached.plan.data_reads ?? [], []);
+
+  const incomplete = await build(remoteValue(unknownValue(dynamicType)));
+  assert.equal(incomplete.dataValues.get('data.terraform_remote_state.item').value.get('outputs').value.get('name').value, 'from-file');
+  assert.deepEqual(incomplete.plan.data_reads ?? [], []);
+});
+
+test('filters keyed remote-state reads at the instance level', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-targeted-remote-state-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'east.tfstate'), JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: 'targeted-remote-state',
+    outputs: { name: { value: 'east', type: 'string' } },
+    resources: [],
+  }));
+  const parsed = parseHcl([
+    'data "terraform_remote_state" "keyed" {',
+    '  for_each = { east = "east.tfstate", west = "missing.tfstate" }',
+    '  backend = "local"',
+    '  config = { path = each.value }',
+    '}',
+    '',
+  ].join('\n'), 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const root = { address: '', name: 'root', source: '', directory, configuration, children: [] };
+  const targetSelection = createTargetSelection(root,
+    [parseTargetAddress('data.terraform_remote_state.keyed["east"]')], false, state);
+  const result = await buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    targetSelection,
+  });
+
+  assert.deepEqual(result.plan.provider_data_operations?.map((operation) => [operation.data_name, operation.instance_key?.value]), [
+    ['keyed', 'east'],
+  ]);
+});
+
 test('skips provider state instances excluded by target selection', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-targeted-state-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -444,7 +543,7 @@ test('removes stale provider data instances with their saved workspace shape', a
       {
         mode: 'data', type: 'example_lookup', name: 'skip',
         provider: 'provider["registry.terraform.io/example/example"]',
-        instances: [],
+        instances: [{ schema_version: 0, index_key: 0, attributes: {}, dependencies: [] }],
       },
       {
         module: 'module.child', mode: 'data', type: 'example_lookup', name: 'child',

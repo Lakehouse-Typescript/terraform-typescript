@@ -9,6 +9,7 @@ import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-arch
 import { loadConfiguration } from '../dist/config/loader.js';
 import { buildProviderExecutionPlan, createProviderConfigurationBindings, selectProvider } from '../dist/operations/provider-planning.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
+import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
 import { objectValue, stringType, stringValue, tupleValue, unknownValue } from '../dist/runtime/value.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -614,6 +615,10 @@ test('moves provider state across resource types when the provider supports migr
     TF_IDENTITY_FIXTURE_MOVE_SUPPORTED: '1',
   });
   project.run(['apply', '-auto-approve']);
+  const statePath = join(project.directory, 'terraform.tfstate');
+  const priorState = JSON.parse(readFileSync(statePath, 'utf8'));
+  priorState.resources[0].instances[0].identity_schema_version = 2;
+  writeFileSync(statePath, JSON.stringify(priorState));
   project.updateConfiguration(`
 moved {
   from = example_item.old
@@ -623,11 +628,11 @@ resource "example_renamed" "new" { name = "one" }
 `);
   project.run(['plan', '-out=moved']);
   project.run(['apply', 'moved']);
-  const state = JSON.parse(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8'));
-  assert.equal(state.resources.length, 1);
-  assert.equal(state.resources[0].type, 'example_renamed');
-  assert.equal(state.resources[0].instances[0].attributes.id, 'id-one');
-  assert.equal(state.resources[0].instances[0].identity.id, 'id-one');
+  const movedState = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.equal(movedState.resources.length, 1);
+  assert.equal(movedState.resources[0].type, 'example_renamed');
+  assert.equal(movedState.resources[0].instances[0].attributes.id, 'id-one');
+  assert.equal(movedState.resources[0].instances[0].identity.id, 'id-one');
 });
 
 test('rejects provider state moves when the provider does not advertise migration support', { skip }, (t) => {
@@ -701,12 +706,22 @@ test('rejects provider state migration when the source has no JSON attributes', 
 });
 
 test('plans and refreshes provider resources retained only in state', { skip }, (t) => {
-  const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  const project = fixture(t, `
+resource "example_item" "item" { name = "one" }
+resource "example_item" "counted" {
+  count = 2
+  name = tostring(count.index)
+}
+resource "example_item" "mapped" {
+  for_each = { east = "one", west = "two" }
+  name = each.value
+}
+`, identityProvider);
   project.run(['apply', '-auto-approve']);
 
   writeFileSync(join(project.directory, 'main.tf'), '');
   const destroy = project.run(['plan', '-destroy']);
-  assert.match(destroy.stdout, /1 to destroy/);
+  assert.match(destroy.stdout, /5 to destroy/);
 
   const refresh = project.run(['plan', '-refresh-only']);
   assert.match(refresh.stdout, /No changes/);
@@ -945,6 +960,44 @@ data "example_lookup" "keyed" {
   ]);
 });
 
+test('filters keyed provider resources and data sources at the instance level', { skip }, async (t) => {
+  const project = fixture(t, `
+resource "example_item" "keyed" {
+  for_each = { east = "one", west = "two" }
+  name = each.value
+}
+data "example_lookup" "keyed" {
+  for_each = { east = "one", west = "two" }
+  name = each.value
+}
+`, identityProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const root = {
+    address: '', name: 'root', source: '', directory: project.directory, configuration, children: [],
+  };
+  const targetSelection = createTargetSelection(root, [
+    parseTargetAddress('example_item.keyed["east"]'),
+    parseTargetAddress('data.example_lookup.keyed["east"]'),
+  ], false, state);
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    targetSelection,
+  });
+
+  assert.deepEqual(plan.provider_operations?.map((operation) => [operation.resource_name, operation.instance_key?.value]), [
+    ['keyed', 'east'],
+  ]);
+  assert.deepEqual(plan.provider_data_operations?.map((operation) => [operation.data_name, operation.instance_key?.value]), [
+    ['keyed', 'east'],
+  ]);
+});
+
 test('declares lifecycle conditions for provider resources without expanded instances', { skip }, (t) => {
   const project = fixture(t, `variable "check" { default = true }
 resource "example_item" "empty" {
@@ -1040,6 +1093,31 @@ resource "terraform_data" "item" {
   ]);
   project.run(['apply', 'direct']);
   assert.deepEqual(project.readEvents().map((event) => event.message).sort(), ['one', 'two']);
+
+  const mapped = fixture(t, `
+action "example_record" "run" {
+  config { message = caller.input }
+}
+resource "terraform_data" "item" {
+  for_each = { east = "one", west = "two" }
+  input = each.value
+  lifecycle {
+    action_trigger {
+      events = [after_create]
+      actions = [action.example_record.run]
+    }
+  }
+}
+`, actionProvider);
+  mapped.run(['apply', '-auto-approve']);
+  mapped.clearEvents();
+  mapped.run(['plan', '-invoke=action.example_record.run', '-out=direct']);
+  const mappedPlan = JSON.parse(mapped.run(['show', '-json', 'direct']).stdout);
+  assert.deepEqual(mappedPlan.action_invocations.map((action) => action.invoke_action_trigger.calling_resource_address).sort(), [
+    'terraform_data.item["east"]', 'terraform_data.item["west"]',
+  ]);
+  mapped.run(['apply', 'direct']);
+  assert.deepEqual(mapped.readEvents().map((event) => event.message).sort(), ['one', 'two']);
 });
 
 test('selects providers and binds inherited configurations by source and alias', async (t) => {

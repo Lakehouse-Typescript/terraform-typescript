@@ -102,6 +102,8 @@ test('maps the workspace working directory to the upload root', () => {
 test('runs speculative plans, saves bookmarks, shows and applies the saved plan', (t) => {
   const { directory, read, run } = fixture(t);
   run(['init']);
+  assert.match(run(['plan', '-var=unknown=value'], 1).stderr, /undeclared variable/);
+  assert.match(run(['plan', '-var=replicas=not-a-number'], 1).stderr, /Invalid value for variable/);
   const plan = run(['plan', '-detailed-exitcode', '-var=message=hello', '-var=replicas=9007199254740993'], 2);
   assert.match(plan.stdout, /Running HCP Terraform plan/);
   assert.match(plan.stdout, /terraform_data.example/);
@@ -122,10 +124,35 @@ test('runs speculative plans, saves bookmarks, shows and applies the saved plan'
   data = read();
   assert.equal(data.runs['run-2'].attributes['save-plan'], true);
   assert.equal(data.configurationVersions['cv-2'].status, 'uploaded');
+  assert.match(run(['apply', '-var=message=changed', 'plan'], 1).stderr, /cannot be changed/);
+  assert.match(run(['apply', '-lock=false', 'plan'], 1).stderr, /workspace locking and parallelism/);
+  assert.match(run(['apply', '-parallelism=2', 'plan'], 1).stderr, /workspace locking and parallelism/);
+  assert.match(run(['apply', '-refresh-only', 'plan'], 1).stderr, /different planning mode/);
+  assert.match(run(['apply', '-destroy', 'plan'], 1).stderr, /different planning mode/);
   assert.equal(JSON.parse(run(['show', '-json', 'plan']).stdout).format_version, '1.2');
   assert.match(run(['show', 'plan']).stdout, /terraform_data.example/);
   assert.match(run(['apply', 'plan']).stdout, /Apply complete/);
   assert.equal(read().runs['run-2'].status, 'applied');
+});
+
+test('handles no-change and non-confirmable remote applies', (t) => {
+  const noChanges = fixture(t, { remoteNoChanges: true });
+  noChanges.run(['init']);
+  assert.match(noChanges.run(['apply', '-auto-approve']).stdout, /No changes were made/);
+
+  const nonConfirmable = fixture(t, { remoteStatus: 'planned_and_finished' });
+  nonConfirmable.run(['init']);
+  assert.match(nonConfirmable.run(['apply', '-auto-approve'], 1).stderr, /not ready for approval/);
+  nonConfirmable.run(['plan', '-out=plan']);
+  assert.match(nonConfirmable.run(['apply', 'plan'], 1).stderr, /no longer available for approval/);
+});
+
+test('handles remote runs that do not return a plan relationship', (t) => {
+  const { run } = fixture(t, { omitRunPlan: true });
+  run(['init']);
+  assert.match(run(['apply', '-auto-approve'], 1).stderr, /did not return a plan for approval/);
+  assert.match(run(['plan', '-generate-config-out=generated.tf'], 1).stderr, /did not return generated configuration/);
+  assert.match(run(['plan']).stdout, /Running HCP Terraform plan/);
 });
 
 test('forwards run modes, targets, replacements, variables and JSON output', (t) => {

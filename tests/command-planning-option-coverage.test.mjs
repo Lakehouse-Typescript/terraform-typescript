@@ -52,6 +52,23 @@ test('rejects apply options that conflict with a saved plan before reading it', 
   }
 });
 
+test('requires HCP workspace configuration to read or apply a saved remote plan', (t) => {
+  const { directory, run } = configuredCommand(t, 'terraform {}\n');
+  writeFileSync(join(directory, 'remote-plan'), JSON.stringify({
+    remote_plan_format: 1,
+    run_id: 'run-1',
+    hostname: 'example.test',
+  }));
+
+  const applied = run(['apply', 'remote-plan']);
+  assert.equal(applied.status, 1, applied.output);
+  assert.match(applied.output, /requires its remote workspace configuration/);
+
+  const shown = run(['show', 'remote-plan']);
+  assert.equal(shown.status, 1, shown.output);
+  assert.match(shown.output, /requires its remote workspace configuration/);
+});
+
 test('rejects refresh options that conflict with refresh-only behavior', (t) => {
   for (const [args, diagnostic] of [
     [['refresh', '-minimal-refresh'], /The -minimal-refresh option is not valid for "terraform refresh"/],
