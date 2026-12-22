@@ -116,3 +116,16 @@ test('preserves null rendering and validates template call inputs', () => {
   }), /result of the templatestring template is null/);
   assert.equal(render('${value}', { value: numberValue(2n) }).value, '2');
 });
+
+test('covers quoted template escapes and incomplete nested directives', () => {
+  const quoted = evaluate('"first\\n${var.value}"', { value: stringValue('second') });
+  assert.equal(quoted.value, 'first\nsecond');
+
+  assert.throws(() => render('%{ for value in [1] }${value}'), /Unterminated template endfor directive/);
+  assert.throws(() => render('%{ if true }first%{ else }second'), /Unterminated template elseif\/else\/endif directive/);
+  assert.throws(() => render('%{ if true }first%{ elseif }second%{ endif }'), /Expected expression/);
+  assert.throws(() => render('%{ for value in }${value}%{ endfor }'), /Invalid template for directive/);
+  assert.throws(() => render('%{ ! }'), /Invalid template directive/);
+  assert.throws(() => render('${value'), /Unterminated template interpolation/);
+  assert.throws(() => render('%{ if true }value%{ endif'), /Unterminated template directive/);
+});

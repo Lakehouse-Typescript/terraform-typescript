@@ -819,15 +819,14 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
 
         if (directive.name === 'if') {
           const branches: TemplateBranch[] = [];
-          let condition: Expression | undefined = parseTemplateExpression(directive.argument, expression);
+          let condition = parseTemplateExpression(directive.argument, expression);
           let trimStart = directive.trimAfter;
-          let closing: TemplateDirective | undefined;
+          let closing: TemplateDirective;
           while (true) {
             const parsedBranch = parseSequence(['elseif', 'else', 'endif']);
-            const stop = parsedBranch.stop;
-            if (!stop) throw new EvaluationError('Unterminated template if directive.', expression.range);
+            const stop = parsedBranch.stop!;
             branches.push({
-              ...(condition ? { condition } : {}),
+              condition,
               body: parsedBranch.nodes,
               trimStart,
               trimEnd: stop.trimBefore,
@@ -838,17 +837,18 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
             }
             if (stop.name === 'else') {
               const elseBranch = parseSequence(['elseif', 'else', 'endif']);
-              if (elseBranch.stop?.name !== 'endif') {
+              const elseStop = elseBranch.stop!;
+              if (elseStop.name !== 'endif') {
                 throw new EvaluationError('A template else directive must be followed by endif.', expression.range);
               }
-              branches.push({ body: elseBranch.nodes, trimStart: stop.trimAfter, trimEnd: elseBranch.stop.trimBefore });
-              closing = elseBranch.stop;
+              branches.push({ body: elseBranch.nodes, trimStart: stop.trimAfter, trimEnd: elseStop.trimBefore });
+              closing = elseStop;
               break;
             }
             condition = parseTemplateExpression(stop.argument, expression);
             trimStart = stop.trimAfter;
           }
-          nodes.push({ kind: 'if', branches, trimBefore: directive.trimBefore, trimAfter: closing?.trimAfter ?? false });
+          nodes.push({ kind: 'if', branches, trimBefore: directive.trimBefore, trimAfter: closing.trimAfter });
           continue;
         }
 
@@ -856,7 +856,7 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
           const loop = parseTemplateFor(directive.argument);
           if (!loop) throw new EvaluationError('Invalid template for directive.', expression.range);
           const parsedBody = parseSequence(['endfor']);
-          if (parsedBody.stop?.name !== 'endfor') throw new EvaluationError('Unterminated template for directive.', expression.range);
+          const endfor = parsedBody.stop!;
           nodes.push({
             kind: 'for',
             ...(loop.keyVariable ? { keyVariable: loop.keyVariable } : {}),
@@ -865,15 +865,15 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
             body: parsedBody.nodes,
             trimBefore: directive.trimBefore,
             trimBodyStart: directive.trimAfter,
-            trimBodyEnd: parsedBody.stop.trimBefore,
-            trimAfter: parsedBody.stop.trimAfter,
+            trimBodyEnd: endfor.trimBefore,
+            trimAfter: endfor.trimAfter,
           });
           continue;
         }
 
         throw new EvaluationError(`Invalid template directive ${JSON.stringify(directive.name)}.`, expression.range);
       }
-      literal += source[index] ?? '';
+      literal += source[index]!;
       index += 1;
     }
     flushLiteral();
@@ -882,7 +882,6 @@ function parseTemplate(source: string, expression: Expression, quoted: boolean):
   };
 
   const result = parseSequence([]);
-  if (result.stop) throw new EvaluationError(`Unexpected template ${result.stop.name} directive.`, expression.range);
   return result.nodes;
 }
 
