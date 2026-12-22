@@ -1,5 +1,6 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -223,6 +224,7 @@ test('inspects lifecycle and direct action invocations with an installed provide
     const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
     const executable = join(providerDirectory, `terraform-provider-test_v0.1.0${process.platform === 'win32' ? '.exe' : ''}`);
     writeFileSync(executable, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o755 });
+    lockProviderFixture(directory, 'registry.terraform.io/example/test');
 
     const configType = {
       kind: 'object',
@@ -247,7 +249,7 @@ test('inspects lifecycle and direct action invocations with an installed provide
       [30, invocation('action.test_record.direct', 7, invoke)],
       [30, invocation('action.test_record.run', 6, lifecycle)],
       [31, deferredInvocation],
-    ], '', [['.terraform.lock.hcl', Buffer.from('provider "registry.terraform.io/example/test" { version = "0.1.0" }')]]), directory);
+    ], '', [['.terraform.lock.hcl', readFileSync(join(directory, '.terraform.lock.hcl'))]]), directory);
     assert.deepEqual(result.actions.map(({ address }) => address), [
       'action.test_record.direct', 'action.test_record.run',
     ]);

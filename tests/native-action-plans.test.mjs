@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { planBytes, readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
@@ -19,7 +19,10 @@ function fixture(t, configuration, setup) {
   const platform = `${process.platform}_${process.arch === 'x64' ? 'amd64' : process.arch}`;
   const bin = join(mirror, 'registry.terraform.io/example/test/0.1.0', platform);
   mkdirSync(bin, { recursive: true });
-  symlinkSync(provider, join(bin, 'terraform-provider-test_v0.1.0'));
+  const executable = join(bin, 'terraform-provider-test_v0.1.0');
+  const providerPath = resolve(provider).replaceAll("'", "'\\''");
+  const nodePath = process.execPath.replaceAll("'", "'\\''");
+  writeFileSync(executable, `#!/bin/sh\nexec '${nodePath}' '${providerPath}' "$@"\n`, { mode: 0o755 });
   writeFileSync(join(directory, 'main.tf'), `
 terraform {
   required_providers { test = { source = "example/test", version = "0.1.0" } }

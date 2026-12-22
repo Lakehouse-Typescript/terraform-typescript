@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -215,7 +215,10 @@ action "test_record" "run" {
       const mirror = join(directory, 'mirror');
       const bin = join(mirror, 'registry.terraform.io/example/test/0.1.0', `${process.platform}_${process.arch === 'x64' ? 'amd64' : process.arch}`);
       mkdirSync(bin, { recursive: true });
-      symlinkSync(resolve(provider), join(bin, 'terraform-provider-test_v0.1.0'));
+      const executable = join(bin, 'terraform-provider-test_v0.1.0');
+      const providerPath = resolve(provider).replaceAll("'", "'\\''");
+      const nodePath = process.execPath.replaceAll("'", "'\\''");
+      writeFileSync(executable, `#!/bin/sh\nexec '${nodePath}' '${providerPath}' "$@"\n`, { mode: 0o755 });
       run(['init', '-input=false', `-plugin-dir=${mirror}`], true);
       run(['plan', '-invoke=action.test_record.run', '-var=token=provider-plan-secret', '-var=fixed=planned', '-out=saved'], planNative);
       await archive('saved', 'provider-plan-secret');

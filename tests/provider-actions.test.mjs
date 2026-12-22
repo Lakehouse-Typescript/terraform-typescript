@@ -357,6 +357,7 @@ resource "terraform_data" "item" {
   cpSync(join(installed, providerPath), join(directory, providerPath), { recursive: true, mode: constants.COPYFILE_FICLONE });
   const lock = readFileSync(join(installed, '.terraform.lock.hcl'), 'utf8');
   writeFileSync(join(directory, '.terraform.lock.hcl'), lock.match(/^provider "registry\.terraform\.io\/hashicorp\/random" \{[\s\S]*?^\}/m)[0]);
+  lockProviderFixture(directory, 'registry.terraform.io/example/test');
   const main = join(directory, 'main.tf');
   writeFileSync(main, readFileSync(main, 'utf8').replace('test = { source = "example/test" }',
     'test = { source = "example/test" }\n    random = { source = "hashicorp/random" }'));

@@ -1,3 +1,4 @@
+import { lockProviderFixture } from './fixtures/provider-lock.mjs';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
@@ -341,6 +342,7 @@ test('validates installed provider configuration and catches schema evaluation e
   writeFileSync(executablePath, `#!/bin/sh\nexec '${process.execPath}' '${fixture}' "$@"\n`, { mode: 0o755 });
   chmodSync(executablePath, 0o755);
   writeFileSync(join(root, '.terraform.lock.hcl'), `provider "${source}" { version = "${version}" }\n`);
+  lockProviderFixture(root, source, version);
 
   const makeProvider = (config) => ({
     source,
@@ -414,6 +416,8 @@ test('validates installed provider configuration and catches schema evaluation e
   writeFileSync(join(root, '.terraform.lock.hcl'), `provider "${source}" { version = "${version}" }
 provider "${identitySource}" { version = "${identityVersion}" }
 `);
+  lockProviderFixture(root, source, version);
+  lockProviderFixture(root, identitySource, identityVersion);
   const schemaError = [];
   const originalSchemaError = process.env.TF_IDENTITY_FIXTURE_SCHEMA_ERROR;
   process.env.TF_IDENTITY_FIXTURE_SCHEMA_ERROR = '1';
