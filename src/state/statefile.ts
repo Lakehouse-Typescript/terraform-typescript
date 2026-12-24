@@ -113,7 +113,7 @@ export function parseStateFile(source: string, filename = 'terraform.tfstate'): 
   if (terraformVersion?.kind !== 'string') diagnostics.push({ severity: 'error', summary: 'State is missing its Terraform version.', range: root.range });
   if (serial?.kind !== 'number' || !/^\d+$/.test(serial.raw)) diagnostics.push({ severity: 'error', summary: 'State serial must be a non-negative integer.', range: serial?.range ?? root.range });
   if (lineage?.kind !== 'string') diagnostics.push({ severity: 'error', summary: 'State lineage must be a string.', range: lineage?.range ?? root.range });
-  if (outputs && outputs.kind !== 'object') diagnostics.push({ severity: 'error', summary: 'State outputs must be a JSON object.', range: outputs.range });
+  if (outputs?.kind !== 'object') diagnostics.push({ severity: 'error', summary: 'State outputs must be a JSON object.', range: outputs?.range ?? root.range });
   if (resources && resources.kind !== 'array') diagnostics.push({ severity: 'error', summary: 'State resources must be a JSON array.', range: resources.range });
 
   for (const required of ['version', 'terraform_version', 'serial', 'lineage', 'outputs', 'resources']) {

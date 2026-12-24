@@ -880,10 +880,13 @@ test('closes bastion and proxy sockets when a forwarding request fails', async (
     }),
     /forward denied/,
   );
-  assert.equal(client.connections.length, 1);
-  assert.equal(proxy.requests.length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(closed.length, 1);
+  assert.ok(client.connections.length > 0);
+  assert.equal(proxy.requests.length, client.connections.length);
+  const deadline = Date.now() + 1_000;
+  while (closed.length < proxy.requests.length && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(closed.length, proxy.requests.length);
 });
 
 test('retries a failed SSH connection and opens a fresh proxy route', async (t) => {

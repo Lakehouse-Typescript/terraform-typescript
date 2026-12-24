@@ -69,6 +69,12 @@ test('compacts apply warnings and retains errors in full', (t) => {
     { severity: 'error', summary: 'An error', detail: 'Error detail' }];
   assert.equal(formatCompactWarnings(diagnostics), undefined);
   assert.equal(formatCompactWarnings([]), undefined);
+  assert.equal(formatCompactWarnings([{
+    severity: 'warning', summary: 'Located warning',
+    range: { filename: 'main.tf', start: { line: 8, column: 3 }, end: { line: 8, column: 9 } },
+  }]), 'Warnings:\n\n- Located warning\n  on main.tf line 8\n\nTo see the full warning notes, run Terraform without -compact-warnings.');
+  assert.match(formatCompactWarnings([{ severity: 'warning', summary: 'Unlocated warning' }]),
+    /- Unlocated warning\n\nTo see the full warning notes/u);
 });
 
 test('compacts warnings when applying a saved plan', (t) => {

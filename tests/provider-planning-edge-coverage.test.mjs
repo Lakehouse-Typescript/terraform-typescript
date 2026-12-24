@@ -90,10 +90,122 @@ test('rejects malformed provider resource, data, and ephemeral block labels befo
   }
 });
 
+test('indexes incomplete builtin resource blocks before rejecting their labels', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-incomplete-builtin-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const parsed = parseHcl('resource "terraform_data" "item" { input = "value" }', 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const resource = parsed.body.items.find((item) => item.kind === 'block');
+  assert.ok(resource);
+  resource.labels = ['terraform_data'];
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  await assert.rejects(buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: {
+      directory,
+      files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    },
+    state,
+  }), /Each resource block requires a type and name label/u);
+});
+
+test('fails clearly when a module has no inherited provider configuration', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-module-binding-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const parsed = parseHcl(`terraform {
+  required_providers { example = { source = "example/example" } }
+}
+provider "example" {}
+resource "example_item" "item" {
+  provider = example.west
+  name = "value"
+}`, 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  await assert.rejects(buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    moduleAddress: 'module.child',
+    configuration: {
+      directory,
+      files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    },
+    state,
+  }), /not available to module "module.child"/u);
+});
+
+test('reports when an implicit provider source is not installed', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-default-source-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const parsed = parseHcl('resource "example_item" "item" { name = "value" }', 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  await assert.rejects(buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: {
+      directory,
+      files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    },
+    state,
+  }), /requires an installed executable/u);
+});
+
 test('applies provider target selection before opening remote provider runtimes', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-target-selection-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const state = parseStateFile(emptyStateSource()).state;
+  const parsedState = parseStateFile(JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: 'provider-target-selection',
+    outputs: {},
+    resources: [
+      {
+        mode: 'managed',
+        type: 'example_item',
+        name: 'excluded',
+        provider: 'provider["registry.terraform.io/example/example"]',
+        instances: [{ schema_version: 0, attributes: { id: 'saved' }, dependencies: [] }],
+      },
+      {
+        mode: 'managed',
+        type: 'example_item',
+        name: 'selected',
+        provider: 'provider["registry.terraform.io/example/example"]',
+        instances: [{ schema_version: 0, deposed: 'old-object', attributes: { id: 'saved' }, dependencies: [] }],
+      },
+      {
+        mode: 'data',
+        type: 'example_lookup',
+        name: 'excluded',
+        provider: 'provider["registry.terraform.io/example/example"]',
+        instances: [{ schema_version: 0, attributes: { id: 'saved', name: 'lookup' }, dependencies: [] }],
+      },
+      {
+        mode: 'data',
+        type: 'example_lookup',
+        name: 'selected',
+        provider: 'provider["registry.terraform.io/example/example"]',
+        instances: [{ schema_version: 0, attributes: { id: 'saved', name: 'lookup' }, dependencies: [] }],
+      },
+    ],
+  }));
+  assert.deepEqual(parsedState.diagnostics, []);
+  const state = parsedState.state;
   assert.ok(state);
   const parsed = parseHcl(`
 variable "unused" { default = "value" }
@@ -109,7 +221,10 @@ output "excluded" { value = "ignored" }
     diagnostics: [],
   };
   const root = { address: '', name: 'root', source: '', directory, configuration, children: [] };
-  const targetSelection = createTargetSelection(root, [parseTargetAddress('example_item.selected')], false, state);
+  const targetSelection = createTargetSelection(root, [
+    parseTargetAddress('example_item.selected'),
+    parseTargetAddress('data.example_lookup.selected'),
+  ], false, state);
 
   const result = await buildProviderExecutionPlanWithOutputs({
     directory,
@@ -118,10 +233,14 @@ output "excluded" { value = "ignored" }
     configuration,
     state,
     targetSelection,
+    refreshOnly: true,
   });
 
   assert.deepEqual(result.plan.provider_operations ?? [], []);
   assert.deepEqual(result.plan.provider_data_operations ?? [], []);
+  assert.deepEqual(result.plan.provider_data_removals, [
+    { type_name: 'example_lookup', data_name: 'selected' },
+  ]);
   assert.deepEqual(result.plan.provider_ephemeral_operations ?? [], []);
   assert.deepEqual([...result.outputs], []);
 });
@@ -429,6 +548,46 @@ test('filters keyed remote-state reads at the instance level', async (t) => {
   assert.deepEqual(result.plan.provider_data_operations?.map((operation) => [operation.data_name, operation.instance_key?.value]), [
     ['keyed', 'east'],
   ]);
+});
+
+test('declares conditions for an empty remote-state data source', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-empty-remote-state-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const parsed = parseHcl(`data "terraform_remote_state" "empty" {
+  count = 0
+  backend = "local"
+  config = { path = "missing.tfstate" }
+  lifecycle {
+    precondition {
+      condition = terraform.workspace == "default"
+      error_message = "ready"
+    }
+    postcondition {
+      condition = terraform.workspace == "default"
+      error_message = "ready"
+    }
+  }
+}
+`, 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  const result = await buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: {
+      directory,
+      files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    },
+    state,
+  });
+
+  assert.deepEqual(result.plan.provider_data_operations ?? [], []);
+  assert.equal(result.plan.planned_condition_results?.some((group) =>
+    group.config_address === 'data.terraform_remote_state.empty' && group.objects.length === 0), true);
 });
 
 test('skips provider state instances excluded by target selection', async (t) => {

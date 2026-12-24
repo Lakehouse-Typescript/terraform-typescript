@@ -180,6 +180,179 @@ test('reports DynamoDB lock-holder lookup failures and S3 lock cleanup failures'
   await assert.rejects(acquireS3StateLock(cleanup.location, 'plan'), AggregateError);
 });
 
+test('S3 reads handle alternate missing-object errors, empty bodies, and malformed locks', async () => {
+  const missing = s3Fixture();
+  missing.location.dynamodbClient = undefined;
+  missing.location.dynamodbTable = undefined;
+  missing.location.client.send = async () => {
+    throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
+  };
+  assert.equal(await readS3State(missing.location), undefined);
+
+  missing.location.client.send = async () => { throw new Error('access denied'); };
+  await assert.rejects(readS3State(missing.location), /access denied/u);
+
+  const emptyBody = s3Fixture();
+  emptyBody.location.client.send = async () => ({
+    Body: { transformToByteArray: async () => Buffer.alloc(0) },
+  });
+  assert.equal(await readS3State(emptyBody.location), undefined);
+
+  const malformedLock = s3Fixture();
+  malformedLock.location.dynamodbTable = undefined;
+  malformedLock.location.dynamodbClient = undefined;
+  for (const body of ['{"ID":3}', 'null', '']) {
+    malformedLock.objects.set('state.tflock', { body, etag: '"lock"' });
+    await assert.rejects(forceUnlockS3State(malformedLock.location, 'lock'), /No S3 state lock exists/u);
+  }
+});
+
+test('S3 locking recognizes metadata and code conditional conflicts', async () => {
+  const fileLock = s3Fixture();
+  fileLock.location.dynamodbTable = undefined;
+  fileLock.location.dynamodbClient = undefined;
+  fileLock.location.client.send = async (command) => {
+    if (command.constructor.name === 'PutObjectCommand') {
+      throw Object.assign(new Error('conflict'), { $metadata: { httpStatusCode: 412 } });
+    }
+    if (command.constructor.name === 'GetObjectCommand') {
+      return { Body: { transformToString: async () => '{"ID":"metadata-holder"}' } };
+    }
+    throw new Error(command.constructor.name);
+  };
+  await assert.rejects(acquireS3StateLock(fileLock.location, 'plan'), /lock ID metadata-holder/u);
+
+  const dynamodbLock = s3Fixture();
+  dynamodbLock.location.useLockfile = false;
+  dynamodbLock.location.dynamodbClient = { async send(command) {
+    if (command.constructor.name === 'PutItemCommand') {
+      throw Object.assign(new Error('conflict'), { code: 'ConditionalCheckFailedException' });
+    }
+    if (command.constructor.name === 'GetItemCommand') return {};
+    throw new Error(command.constructor.name);
+  } };
+  await assert.rejects(acquireS3StateLock(dynamodbLock.location, 'plan'), /locked by another operation at bucket\/state/u);
+});
+
+test('S3 configuration resolves environment regions and optional client settings', (t) => {
+  const previousRegion = process.env.AWS_REGION;
+  const previousDefaultRegion = process.env.AWS_DEFAULT_REGION;
+  delete process.env.AWS_REGION;
+  process.env.AWS_DEFAULT_REGION = 'eu-central-1';
+  try {
+    const environmentRegion = createS3StateLocation({ bucket: 'bucket', key: 'state' }, 'default');
+    assert.equal(environmentRegion.options.bucket, 'bucket');
+    t.after(() => environmentRegion.client.destroy());
+  } finally {
+    if (previousRegion === undefined) delete process.env.AWS_REGION;
+    else process.env.AWS_REGION = previousRegion;
+    if (previousDefaultRegion === undefined) delete process.env.AWS_DEFAULT_REGION;
+    else process.env.AWS_DEFAULT_REGION = previousDefaultRegion;
+  }
+  assert.throws(() => createS3StateLocation({ bucket: 'bucket', key: 'state' }, 'default'), /requires a region/u);
+
+  const configured = createS3StateLocation({
+    bucket: 'bucket', key: 'state', region: 'us-east-1', endpoint: 'http://localhost:9000', usePathStyle: true,
+    dynamodbEndpoint: 'http://localhost:8000', dynamodbTable: 'locks',
+    assumeRole: { roleArn: 'arn:aws:iam::123456789012:role/state' },
+  }, 'blue');
+  t.after(() => {
+    configured.client.destroy();
+    configured.dynamodbClient.destroy();
+  });
+  assert.ok(configured.dynamodbClient);
+  assert.equal(configured.useLockfile, false);
+  assert.equal(configured.encrypt, false);
+});
+
+test('S3 writes AES-encrypted state and accepts bodyless or non-Error service results', async () => {
+  const writes = [];
+  const encrypted = s3Fixture();
+  encrypted.location.encrypt = true;
+  encrypted.location.kmsKeyId = undefined;
+  encrypted.location.acl = undefined;
+  encrypted.location.dynamodbTable = undefined;
+  encrypted.location.dynamodbClient = undefined;
+  encrypted.location.client.send = async (command) => { writes.push(command.input); return {}; };
+  await writeS3State(encrypted.location, 'plain');
+  assert.equal(writes[0].ServerSideEncryption, 'AES256');
+  assert.equal('ACL' in writes[0], false);
+
+  encrypted.location.client.send = async () => ({});
+  assert.equal(await readS3State(encrypted.location), undefined);
+  encrypted.location.client.send = async () => { throw 'service unavailable'; };
+  await assert.rejects(readS3State(encrypted.location), (error) => error === 'service unavailable');
+
+  const fileLock = s3Fixture();
+  fileLock.location.dynamodbTable = undefined;
+  fileLock.location.dynamodbClient = undefined;
+  fileLock.location.client.send = async () => { throw 'lock write failed'; };
+  await assert.rejects(acquireS3StateLock(fileLock.location, 'plan'), (error) => error === 'lock write failed');
+
+  const dynamodbLock = s3Fixture();
+  dynamodbLock.location.useLockfile = false;
+  dynamodbLock.location.dynamodbClient = { async send() { throw 'DynamoDB unavailable'; } };
+  await assert.rejects(acquireS3StateLock(dynamodbLock.location, 'plan'), (error) => error === 'DynamoDB unavailable');
+});
+
+test('S3 writes without optional encryption settings and formats non-Error digest failures', async (t) => {
+  const plain = s3Fixture();
+  plain.location.kmsKeyId = undefined;
+  plain.location.acl = undefined;
+  plain.location.encrypt = false;
+  plain.location.dynamodbTable = undefined;
+  plain.location.dynamodbClient = undefined;
+  await writeS3State(plain.location, 'plain');
+  assert.equal('ServerSideEncryption' in plain.objects.get('state').input, false);
+  assert.equal('ACL' in plain.objects.get('state').input, false);
+
+  const warningOutput = [];
+  t.mock.method(process.stderr, 'write', (value) => { warningOutput.push(String(value)); return true; });
+  const unavailableDigest = s3Fixture();
+  unavailableDigest.location.dynamodbClient = { async send() { throw 'digest service unavailable'; } };
+  await writeS3State(unavailableDigest.location, 'updated');
+  assert.match(warningOutput[0], /digest service unavailable/u);
+});
+
+test('S3 resolves configured KMS and ACL settings and handles empty workspace pages', async (t) => {
+  const configured = createS3StateLocation({
+    bucket: 'bucket', key: 'state', region: 'us-east-1', kmsKeyId: 'kms-key', acl: 'private',
+  }, 'default');
+  t.after(() => configured.client.destroy());
+  assert.equal(configured.kmsKeyId, 'kms-key');
+  assert.equal(configured.acl, 'private');
+
+  const calls = [];
+  t.mock.method(S3Client.prototype, 'send', async (command) => {
+    calls.push(command.input);
+    return {};
+  });
+  assert.deepEqual(await listS3Workspaces({ bucket: 'bucket', key: 'state', region: 'us-east-1' }), new Set());
+  assert.equal(calls.length, 1);
+});
+
+test('S3 reports both release failures and propagates non-missing lock reads', async () => {
+  const dualFailure = s3Fixture();
+  const release = await acquireS3StateLock(dualFailure.location, 'plan');
+  dualFailure.location.client.send = async (command) => {
+    if (command.constructor.name === 'DeleteObjectCommand') throw new Error('S3 release failed');
+    throw new Error(command.constructor.name);
+  };
+  dualFailure.location.dynamodbClient.send = async (command) => {
+    if (command.constructor.name === 'GetItemCommand') return dualFailure.items.has('bucket/state')
+      ? { Item: dualFailure.items.get('bucket/state') } : {};
+    if (command.constructor.name === 'DeleteItemCommand') throw new Error('DynamoDB release failed');
+    throw new Error(command.constructor.name);
+  };
+  await assert.rejects(release(), AggregateError);
+
+  const readFailure = s3Fixture();
+  readFailure.location.dynamodbTable = undefined;
+  readFailure.location.dynamodbClient = undefined;
+  readFailure.location.client.send = async () => { throw new Error('S3 lock read failed'); };
+  await assert.rejects(forceUnlockS3State(readFailure.location, 'lock'), /S3 lock read failed/u);
+});
+
 test('S3 validates settings and lists paginated workspaces', async (t) => {
   const options = { bucket: 'bucket', key: 'state', region: 'us-east-1', accessKey: 'access', secretKey: 'secret' };
   const location = createS3StateLocation(options, 'blue');
@@ -227,6 +400,100 @@ test('constructs S3 profile, web-identity, and assumed-role credential chains', 
 
   assert.equal(locations.length, 5);
   assert.ok(locations.every((location) => location.client));
+});
+
+test('covers S3 fallback keys, untagged locks, and DynamoDB retry paths', async (t) => {
+  const noPrefix = s3Fixture();
+  noPrefix.location.options = { ...noPrefix.location.options, workspaceKeyPrefix: undefined };
+  assert.equal(s3StateLocationForWorkspace(noPrefix.location, 'blue').key, 'env:/blue/state');
+
+  const staticAssumption = createS3StateLocation({
+    bucket: 'bucket', key: 'state', region: 'us-east-1', accessKey: 'access', secretKey: 'secret',
+    assumeRole: { roleArn: 'arn:aws:iam::123456789012:role/state' },
+  }, 'default');
+  t.after(() => staticAssumption.client.destroy());
+  assert.ok(staticAssumption.client);
+
+  const lock = s3Fixture();
+  lock.location.dynamodbClient = undefined;
+  lock.location.dynamodbTable = undefined;
+  lock.location.useLockfile = true;
+  const previousUser = process.env.USER;
+  const previousUsername = process.env.USERNAME;
+  delete process.env.USER;
+  delete process.env.USERNAME;
+  try {
+    await acquireS3StateLock(lock.location, 'plan');
+    assert.match(JSON.parse(lock.objects.get('state.tflock').body).Who, /^terraform@/u);
+  } finally {
+    if (previousUser === undefined) delete process.env.USER;
+    else process.env.USER = previousUser;
+    if (previousUsername === undefined) delete process.env.USERNAME;
+    else process.env.USERNAME = previousUsername;
+  }
+
+  const absentHolder = s3Fixture();
+  absentHolder.location.dynamodbTable = undefined;
+  absentHolder.location.dynamodbClient = undefined;
+  absentHolder.location.client.send = async (command) => {
+    if (command.constructor.name === 'PutObjectCommand') throw failure('PreconditionFailed');
+    if (command.constructor.name === 'GetObjectCommand') throw failure('NoSuchKey');
+    throw new Error(command.constructor.name);
+  };
+  await assert.rejects(acquireS3StateLock(absentHolder.location, 'plan'), (error) => {
+    assert.match(error.message, /locked by another operation at bucket\/state/u);
+    assert.doesNotMatch(error.message, /lock ID/u);
+    return true;
+  });
+
+  const retrying = s3Fixture();
+  retrying.location.useLockfile = false;
+  retrying.items.set('bucket/state', { Info: { S: '{"ID":"existing"}' } });
+  const originalDynamoSend = retrying.location.dynamodbClient.send.bind(retrying.location.dynamodbClient);
+  let putAttempts = 0;
+  retrying.location.dynamodbClient.send = async (command) => {
+    if (command.constructor.name === 'PutItemCommand' && putAttempts++ === 0) {
+      retrying.items.delete('bucket/state');
+      throw failure('ConditionalCheckFailedException');
+    }
+    return originalDynamoSend(command);
+  };
+  const immediateTimer = t.mock.method(globalThis, 'setTimeout', (callback) => { callback(); return 0; });
+  const release = await acquireS3StateLock(retrying.location, 'plan', 10_000);
+  immediateTimer.mock.restore();
+  assert.equal(putAttempts, 2);
+  await release();
+});
+
+test('covers S3 lock cleanup when lock identity changes and DynamoDB lock data is malformed', async () => {
+  const noEtag = s3Fixture();
+  noEtag.location.dynamodbTable = undefined;
+  noEtag.location.dynamodbClient = undefined;
+  noEtag.objects.set('state.tflock', { body: '{"ID":"current"}' });
+  const originalSend = noEtag.location.client.send.bind(noEtag.location.client);
+  noEtag.location.client.send = async (command) => {
+    if (command.constructor.name === 'DeleteObjectCommand') assert.equal(command.input.IfMatch, undefined);
+    return originalSend(command);
+  };
+  await forceUnlockS3State(noEtag.location, 'current');
+  assert.equal(noEtag.objects.has('state.tflock'), false);
+
+  const changed = s3Fixture();
+  changed.location.dynamodbTable = undefined;
+  changed.location.dynamodbClient = undefined;
+  const release = await acquireS3StateLock(changed.location, 'plan');
+  changed.objects.set('state.tflock', { body: '{"ID":"replacement"}', etag: '"replacement"' });
+  await assert.rejects(release(), /different operation/u);
+
+  const malformed = s3Fixture();
+  malformed.location.useLockfile = false;
+  malformed.items.set('bucket/state', { Info: { S: '{"ID":false}' } });
+  await assert.rejects(acquireS3StateLock(malformed.location, 'plan'), (error) => {
+    assert.match(error.message, /locked by another operation at bucket\/state/u);
+    assert.doesNotMatch(error.message, /lock ID/u);
+    return true;
+  });
+  await assert.rejects(forceUnlockS3State(malformed.location, 'anything'), /No DynamoDB state lock/u);
 });
 
 function gcsFixture(options = {}) {

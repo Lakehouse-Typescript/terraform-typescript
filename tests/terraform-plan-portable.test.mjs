@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { writeZipArchive } from '../dist/files/zip-write.js';
 import { normalizeProviderLockConstraints } from '../dist/providers/lock-format.js';
 import { isTerraformPlanArchive, readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
-import { readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
+import { createPortableTerraformPlan, readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -96,6 +96,70 @@ test('portable plans retain state, sensitivity, and integrity', async (t) => {
   if (process.platform !== 'win32') assert.equal(statSync(join(path, 'create')).mode & 0o777, 0o600);
   const archive = await readTerraformPlanArchive(bytes);
   const saved = readEmbeddedTerraformPlan(archive);
+  assert.ok(saved);
+  const rejectPortablePlan = async (plan, reason) => {
+    const result = await createPortableTerraformPlan(plan);
+    assert.equal(result.reason, reason);
+  };
+  await rejectPortablePlan({ ...saved, configuration_snapshot: undefined }, 'the plan lacks a complete snapshot');
+  await rejectPortablePlan({ ...saved, targeted: true, target_addresses: undefined }, 'the target addresses are unavailable');
+  await rejectPortablePlan({ ...saved, target_addresses: ['invalid[]'] }, 'the target addresses are invalid');
+  await rejectPortablePlan({ ...saved, imported_state: '{}' }, 'the resource imports cannot be represented completely');
+  await rejectPortablePlan({ ...saved, moved_state: '{}' }, 'the resource moves cannot be represented completely');
+  await rejectPortablePlan({ ...saved, forgotten_state: '{}' }, 'the forgotten resources cannot be represented completely');
+  await rejectPortablePlan({ ...saved, ephemeral_values_present: true }, 'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, apply_time_variables: ['missing'] }, 'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, ephemeral_variables: ['value', 'value'], ephemeral_values_present: true,
+    ephemeral_values_scrubbed: true, variable_values: '{}', variable_blocks: [] },
+  'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, ephemeral_variables: ['value'], apply_time_variables: ['value', 'value'],
+    ephemeral_values_present: true, ephemeral_values_scrubbed: true, variable_values: '{}', variable_blocks: [] },
+  'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, ephemeral_variables: ['value'], ephemeral_values_present: true,
+    ephemeral_values_scrubbed: true, variable_values: undefined, variable_blocks: undefined },
+  'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, planning_mode: 'refresh-only' }, 'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, lifecycle_state_updates: [{}] }, 'the plan uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, removed_provisioners: [{ address: 'example_item.removed' }] },
+    'a removed provisioner has no matching resource deletion');
+  await rejectPortablePlan({ ...saved, condition_operations: [{ address: 'example_item.unplanned' }] },
+    'a condition operation is outside the portable subset');
+  await rejectPortablePlan({ ...saved, planned_condition_results: [{ config_address: 'check.missing', kind: 'check' }] },
+    'the condition results are outside the portable subset');
+  await rejectPortablePlan({ ...saved, provider_operations: [{ test_mock: true }] },
+    'the plan contains provider operations outside the portable subset');
+  const unselectedProvider = { source: 'registry.terraform.io/example/missing', provider_version: '1.0.0' };
+  await rejectPortablePlan({ ...saved, provider_operations: [unselectedProvider] }, 'a provider is missing from the lock file');
+  await rejectPortablePlan({ ...saved, provider_data_operations: [{ ...unselectedProvider, type_name: 'missing_data', data_name: 'item' }] },
+    'a data provider is missing from the lock file');
+  await rejectPortablePlan({ ...saved, provider_ephemeral_operations: [{ ...unselectedProvider, type_name: 'missing_ephemeral' }] },
+    'an ephemeral provider is missing from the lock file');
+  await rejectPortablePlan({ ...saved, action_invocations: [{ ...unselectedProvider, type_name: 'missing_action' }] },
+    'an action provider is missing from the lock file');
+  await rejectPortablePlan({ ...saved, state_file: join(path, 'alternate.tfstate') }, 'the plan uses a configured state location');
+  await rejectPortablePlan({ ...saved, configuration_snapshot: {
+    ...saved.configuration_snapshot,
+    blocks: [...saved.configuration_snapshot.blocks, { type: 'unsupported', labels: [], body: { items: [] } }],
+  } }, 'the configuration uses features outside the portable subset');
+  await rejectPortablePlan({ ...saved, check_results: [{ address: 'invalid', config_address: 'check.valid' }] },
+    'the check results are outside the portable subset');
+  await rejectPortablePlan({ ...saved, check_diagnostics: [{}] }, 'the check results are outside the portable subset');
+  const configurationPath = join(path, 'main.tf');
+  const originalConfiguration = readFileSync(configurationPath, 'utf8');
+  writeFileSync(configurationPath, originalConfiguration.replace('default = "one"', 'default = "changed"'));
+  try {
+    await rejectPortablePlan({ ...saved }, 'the configuration changed or uses provider functions');
+  } finally {
+    writeFileSync(configurationPath, originalConfiguration);
+  }
+  const moduleManifestPath = join(path, '.terraform', 'modules', 'modules.json');
+  const originalModuleManifest = readFileSync(moduleManifestPath, 'utf8');
+  writeFileSync(moduleManifestPath, JSON.stringify({ Modules: {} }));
+  try {
+    await rejectPortablePlan({ ...saved }, 'the configuration changed or uses provider functions');
+  } finally {
+    writeFileSync(moduleManifestPath, originalModuleManifest);
+  }
   assert.equal(saved.changes.length, 4);
   assert.doesNotMatch(run(path, ['show', 'create']), /private-value/);
   assert.equal(JSON.parse(run(path, ['show', '-json', 'create'])).output_changes.secret.after_sensitive, true);

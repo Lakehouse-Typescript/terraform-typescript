@@ -91,11 +91,11 @@ export async function planImportBlocks(options: PlanImportBlocksOptions): Promis
         }
 
         const parsed = parseStateFile(imported.source, options.plan.state_file);
-        if (parsed.diagnostics.length > 0 || !parsed.state) {
+        if (parsed.diagnostics.length > 0) {
           throw new PlanningError(`Imported state for ${JSON.stringify(address)} is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`, block);
         }
         importedStateSource = imported.source;
-        importedState = parsed.state;
+        importedState = parsed.state!;
         const importValue = typeof identifier === 'string' ? { id: identifier }
           : { identity: toJsonText(imported.importIdentity ?? identifier.identity) };
         for (const importedAddress of imported.addresses) importedAddresses.set(importedAddress, importValue);

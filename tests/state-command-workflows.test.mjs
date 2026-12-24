@@ -143,6 +143,8 @@ test('state reads list, show, identities, and pull provider state', { skip: proc
   assert.match(run(directory, ['state', 'show', '-help']).stdout, /Usage: terraform-ts state show/);
   assert.match(run(directory, ['state', 'show', 'example_item.item'], 0, undefined,
     { TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1' }).stderr, /Fixture schema warning/);
+  assert.match(run(directory, ['state', 'show', 'example_item.item'], 0, undefined,
+    { TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1' }).stderr, /Fixture schema warning detail/);
   const schemaError = run(directory, ['state', 'show', '-json', 'example_item.item'], 1, undefined,
     { TF_IDENTITY_FIXTURE_SCHEMA_ERROR: '1' });
   assert.match(JSON.parse(schemaError.stdout).diagnostics[0].detail, /Fixture schema error/);
@@ -168,6 +170,17 @@ test('state show and pull report missing and malformed local state', { skip: pro
   assert.match(JSON.stringify(JSON.parse(malformed.stdout).diagnostics[0]), /JSON|object|state|quoted property/i);
   const malformedHuman = run(directory, ['state', 'show', '-state=malformed.tfstate', 'terraform_data.item'], 1);
   assert.match(malformedHuman.stderr, /Error|JSON|object|state|quoted property/i);
+
+  writeFileSync(join(directory, 'unsupported-version.tfstate'), JSON.stringify({
+    version: 3,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: '12345678-1234-1234-1234-123456789abc',
+    outputs: {},
+    resources: [],
+  }));
+  const unsupported = run(directory, ['state', 'show', '-json', '-state=unsupported-version.tfstate', 'terraform_data.item'], 1);
+  assert.match(JSON.parse(unsupported.stdout).diagnostics[0].detail, /supports Terraform state format version 4/);
 });
 
 test('state show reports invalid provider state and unavailable provider schemas', {
@@ -203,6 +216,18 @@ test('state show reads typed remote-state outputs without an external provider',
   skip: process.platform === 'win32',
 }, (t) => {
   const directory = fixture(t);
+  const providerState = JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
+  providerState.resources = [{
+    mode: 'data',
+    type: 'example_lookup',
+    name: 'lookup',
+    provider: 'provider["registry.terraform.io/example/example"]',
+    instances: [{ schema_version: 0, attributes: { id: 'id-one', name: 'one' }, dependencies: [] }],
+  }];
+  writeFileSync(join(directory, 'provider-data.tfstate'), JSON.stringify(providerState));
+  const providerData = run(directory, ['state', 'show', '-json', '-state=provider-data.tfstate', 'data.example_lookup.lookup']);
+  assert.deepEqual(JSON.parse(providerData.stdout).resource.values, { id: 'id-one', name: 'one' });
+
   const dynamic = (type, value) => ({ type, value });
   writeFileSync(join(directory, 'remote.tfstate'), JSON.stringify({
     version: 4,
@@ -252,6 +277,36 @@ test('state show renders an instance without stored attributes', { skip: process
   const shown = run(directory, ['state', 'show', '-json', '-state=empty-attributes.tfstate', 'terraform_data.empty']);
   assert.deepEqual(JSON.parse(shown.stdout).resource.values, {});
   assert.deepEqual(JSON.parse(shown.stdout).resource.sensitive_values, {});
+
+  writeFileSync(join(directory, 'missing-attributes.tfstate'), JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: '12345678-1234-1234-1234-123456789abc',
+    outputs: {},
+    resources: [{
+      mode: 'managed',
+      type: 'terraform_data',
+      name: 'empty',
+      provider: 'provider["terraform.io/builtin/terraform"]',
+      instances: [{ schema_version: 0, dependencies: [] }],
+    }],
+  }));
+  const missing = run(directory, ['state', 'show', '-json', '-state=missing-attributes.tfstate', 'terraform_data.empty']);
+  assert.deepEqual(JSON.parse(missing.stdout).resource.values, {});
+  assert.deepEqual(JSON.parse(missing.stdout).resource.sensitive_values, {});
+});
+
+test('state show selects provider ephemeral-resource schemas', { skip: process.platform === 'win32' }, (t) => {
+  const directory = fixture(t);
+  const state = JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
+  state.resources[0].mode = 'ephemeral';
+  writeFileSync(join(directory, 'ephemeral.tfstate'), JSON.stringify(state));
+
+  const result = run(directory, ['state', 'show', '-json', '-state=ephemeral.tfstate', 'ephemeral.example_item.item'], 0,
+    undefined, { TF_IDENTITY_FIXTURE_EPHEMERAL_SCHEMA: '1' });
+  assert.equal(JSON.parse(result.stdout).resource.address, 'ephemeral.example_item.item');
+  assert.deepEqual(JSON.parse(result.stdout).resource.values, { id: 'id-one', name: 'one' });
 });
 
 test('state list and remove select nested and keyed modules', { skip: process.platform === 'win32' }, (t) => {
@@ -494,4 +549,40 @@ resource "terraform_data" "dependent" { input = terraform_data.source.output }
   const state = JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
   const dependent = state.resources.find((resource) => resource.name === 'dependent');
   assert.deepEqual(dependent.instances[0].dependencies ?? [], []);
+});
+
+test('state mv traverses dependency cycles and module selectors', { skip: process.platform === 'win32' }, (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-state-move-dependency-edges-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'main.tf'), 'terraform {}\n');
+  const provider = 'provider["terraform.io/builtin/terraform"]';
+  const resource = (name, dependencies = [], module) => ({
+    ...(module ? { module } : {}),
+    mode: 'managed',
+    type: 'terraform_data',
+    name,
+    provider,
+    instances: [{ schema_version: 0, attributes: { id: name }, dependencies }],
+  });
+  writeFileSync(join(directory, 'terraform.tfstate'), JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: '12345678-1234-1234-1234-123456789abc',
+    outputs: {},
+    resources: [
+      resource('source'),
+      resource('cycle-a', ['terraform_data.cycle-b', 'terraform_data.missing']),
+      resource('cycle-b', ['terraform_data.cycle-a']),
+      resource('nested', ['terraform_data.source'], 'module.child'),
+      resource('nested-dependent', ['module.child']),
+    ],
+  }));
+
+  const moved = run(directory, ['state', 'mv', '-lock=false', 'terraform_data.source', 'terraform_data.renamed']);
+  assert.match(moved.stdout, /Moved terraform_data\.source to terraform_data\.renamed/);
+  const state = JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
+  assert.deepEqual(state.resources.find((item) => item.name === 'cycle-a').instances[0].dependencies,
+    ['terraform_data.cycle-b', 'terraform_data.missing']);
+  assert.deepEqual(state.resources.find((item) => item.name === 'nested-dependent').instances[0].dependencies ?? [], []);
 });

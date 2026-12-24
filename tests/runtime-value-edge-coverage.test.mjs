@@ -14,6 +14,8 @@ import {
   setValue,
   stringValue,
   terraformValuesEqual,
+  terraformValuesRawEqual,
+  terraformTypeToConstraintJson,
   toJsonText,
   tupleValue,
   unknownValue,
@@ -114,4 +116,27 @@ test('handles value marks, paths, formatting, and structural comparison edge cas
   assert.equal(terraformValuesEqual(objectValue(new Map([['field', stringValue('value')]])),
     objectValue(new Map([['field', stringValue('other')]]))), false);
   assert.equal(terraformValuesEqual(stringValue('value'), numberValue('1')), false);
+});
+
+test('covers empty paths, empty and duplicate sets, and value encoding boundaries', () => {
+  const plain = stringValue('plain');
+  assert.equal(withSensitivePath(plain, []).sensitive, true);
+  assert.equal(withSensitivePath(plain, [undefined]), plain);
+
+  const emptySet = setValue([]);
+  assert.deepEqual(emptySet.type, { kind: 'set', elementType: { kind: 'dynamic' } });
+  assert.equal(emptySet.ephemeral, undefined);
+  assert.equal(setValue([plain, stringValue('plain')]).value.length, 1);
+
+  const sourceObject = objectValue(new Map([['name', stringValue('source', true)]]));
+  assert.equal(mergeValueMarks(sourceObject, stringValue('other')).sensitive, true);
+  assert.equal(terraformValuesRawEqual(numberValue('1'), numberValue('1.0')), true);
+  assert.equal(terraformValuesEqual(booleanValue(true), booleanValue(false)), false);
+  assert.equal(terraformValuesEqual(listValue([plain]), listValue([])), false);
+  assert.equal(terraformValuesEqual(objectValue(new Map([['a', plain]])), objectValue(new Map())), false);
+
+  assert.deepEqual(terraformTypeToConstraintJson({ kind: 'list', elementType: stringType }), ['list', 'string']);
+  assert.deepEqual(terraformTypeToConstraintJson({ kind: 'map', elementType: numberType }), ['map', 'number']);
+  assert.throws(() => toJsonText(unknownValue()), /Cannot encode an unknown value/u);
+  assert.throws(() => toJsonText(numberValue('Inf')), /Cannot encode infinity/u);
 });

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { list } from 'tar';
@@ -88,6 +88,9 @@ test('archives the configuration root with ignore rules and safe links', async (
   await writeFile(join(outside, 'external.tf'), 'external');
   await symlink(join(outside, 'external.tf'), join(directory, 'external-link'));
   await assert.rejects(withHcpConfigurationArchive(directory, async () => {}), /absolute symbolic link/);
+  await rm(join(directory, 'external-link'));
+  await symlink(relative(directory, join(outside, 'external.tf')), join(directory, 'external-link'));
+  await assert.rejects(withHcpConfigurationArchive(directory, async () => {}), /outside the configuration directory/);
 });
 
 test('maps the workspace working directory to the upload root', () => {
@@ -221,6 +224,16 @@ test('checks permissions and requires a readable plan before approval', (t) => {
   assert.match(run(['plan', '-parallelism=2'], 1).stderr, /parallelism setting/);
 });
 
+test('reports missing upload URLs and configuration processing failures', (t) => {
+  const missingUrl = fixture(t, { omitConfigurationUploadUrl: true });
+  missingUrl.run(['init']);
+  assert.match(missingUrl.run(['plan'], 1).stderr, /did not provide a configuration upload URL/);
+
+  const failedProcessing = fixture(t, { failConfigurationProcessing: true });
+  failedProcessing.run(['init']);
+  assert.match(failedProcessing.run(['plan'], 1).stderr, /could not process the configuration/);
+});
+
 test('keeps numeric precision and hides sensitive plan values', () => {
   const source = '{"resource_changes":[{"address":"example.item","type":"example","name":"item","mode":"managed",'
     + '"change":{"actions":["create"],"before":null,"after":{"number":9007199254740993,"secret":"do-not-display"},'
@@ -261,6 +274,64 @@ test('renders moves, imports, drift, actions and output changes', () => {
   assert.equal(messages.find((item) => item.type === 'change_summary').changes.action_invocation, 1);
   assert.deepEqual(messages.find((item) => item.type === 'outputs').outputs.result, { action: 'create', sensitive: true });
   assert.throws(() => renderHcpPlan('{"resource_changes":[]}', context, false, 'normal', true), /could not be displayed/);
+});
+
+test('validates HCP bookmarks and renders the supported resource change shapes', () => {
+  assert.equal(parseHcpPlanBookmark('{'), undefined);
+  assert.throws(() => parseHcpPlanBookmark('{"remote_plan_format":1,"run_id":"invalid","hostname":"example.test"}'), /run ID is invalid/u);
+  assert.throws(() => parseHcpPlanBookmark('{"remote_plan_format":1,"run_id":"run-1"}'), /bookmark is invalid/u);
+
+  const context = { location: { workspace: 'production' } };
+  assert.throws(() => renderHcpPlan('[]', context, false), /invalid plan/u);
+  assert.doesNotThrow(() => renderHcpPlan('{}', context, false));
+  const source = JSON.stringify({
+    resource_changes: [
+      { address: 'example.read', change: { actions: ['read'] } },
+      { address: 'example.noop', change: { actions: ['no-op'] } },
+      { address: 'example.imported', previous_address: 'example.old', deposed: 'deposed-1',
+        change: { actions: ['no-op'], importing: { id: 'existing' }, generated_config: 'resource "example" "imported" {}' } },
+      { address: 'example.reverse', change: { actions: ['delete', 'create'] } },
+      { address: 'example.create', change: { actions: ['create'] } },
+      { address: 'example.update', change: { actions: ['update'] } },
+      { address: 'example.delete', change: { actions: ['delete'] } },
+      { address: 'example.forget', change: { actions: ['forget'] } },
+    ],
+    resource_drift: [
+      { address: 'example.new_drift', change: { actions: ['create'] } },
+      { address: 'example.gone_drift', change: { actions: ['delete'] } },
+    ],
+    action_invocations: [
+      { address: 'action.example.deploy', lifecycle_action_trigger: {
+        triggering_resource_address: 'terraform_data.item', action_trigger_event: 'after_create',
+        action_trigger_block_index: 0, actions_list_index: 1, on_failure: 'continue',
+      } },
+      { address: 'action.example.cleanup', lifecycle_action_trigger: null },
+    ],
+    output_changes: {
+      created: { actions: ['create'], after_sensitive: true },
+      updated: { actions: ['update'], before_sensitive: true },
+      deleted: { actions: ['delete'] },
+      unchanged: { actions: ['no-op'] },
+      malformed: 'ignored',
+    },
+  });
+
+  assert.doesNotThrow(() => renderHcpPlan(source, context, false, 'refresh-only'));
+  const messages = renderHcpPlan(source, context, true, 'refresh-only').trim().split('\n').map(JSON.parse);
+  assert.ok(messages.some((item) => item.type === 'resource_drift' && item.change.action === 'create'));
+  assert.ok(messages.some((item) => item.type === 'resource_drift' && item.change.action === 'delete'));
+  assert.ok(messages.some((item) => item.type === 'planned_action_invocation'));
+  const summary = messages.find((item) => item.type === 'change_summary');
+  assert.equal(summary.changes.action_invocation, 2);
+  assert.deepEqual(messages.find((item) => item.type === 'outputs').outputs, {
+    created: { action: 'create', sensitive: true },
+    updated: { action: 'update', sensitive: true },
+    deleted: { action: 'delete', sensitive: false },
+  });
+  assert.throws(() => renderHcpPlan('{"resource_changes":[{"address":"bad","change":{"actions":["move"]}}]}', context, true),
+    /unsupported resource change/u);
+  assert.throws(() => renderHcpPlan('{"resource_changes":[{}]}', context, false), /invalid resource change/u);
+  assert.throws(() => renderHcpPlan('{"action_invocations":[{}]}', context, false), /invalid action invocation/u);
 });
 
 test('requests configuration generation and saves it when planning reports an error', (t) => {

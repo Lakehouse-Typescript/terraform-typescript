@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { terraformFileExists, terraformFileHash, terraformFileset, terraformReadFile } from '../dist/runtime/filesystem.js';
 import { terraformAbsolutePath, terraformBasename, terraformDirname, terraformLaunchDirectory, terraformModulePath, terraformPathExpand } from '../dist/runtime/path-functions.js';
@@ -53,6 +53,34 @@ test('matches file patterns, including nested paths and alternatives', (t) => {
   assert.deepEqual(matches('.'), []);
   if (sep === '/') assert.deepEqual(matches('a\\[1\\].txt'), ['a[1].txt']);
   for (const pattern of ['[', '[]', '{a,b']) assert.throws(() => matches(pattern), /failed to glob/);
+});
+
+test('matches question globs and parent-directory patterns', (t) => {
+  const directory = fixture(t);
+  const sibling = `${basename(directory)}-outside.tf`;
+  writeFileSync(join(dirname(directory), sibling), '# outside fixture\n');
+  t.after(() => rmSync(join(dirname(directory), sibling), { force: true }));
+
+  assert.deepEqual([...terraformFileset(directory, '.', '?.tf', '?.tf')], ['a.tf']);
+  assert.deepEqual([...terraformFileset(directory, '.', `../${sibling}`, `../${sibling}`)], [`../${sibling}`]);
+});
+
+test('handles absolute fileset roots, directory matches, and glob edge cases', (t) => {
+  const directory = fixture(t);
+  assert.deepEqual([...terraformFileset(directory, directory, '*.tf', '*.tf')], ['a.tf']);
+  assert.deepEqual([...terraformFileset(directory, 'a.tf', '', 'empty pattern')], ['.']);
+  assert.deepEqual([...terraformFileset(directory, 'missing', '*.tf', 'missing root')], []);
+  assert.deepEqual([...terraformFileset(directory, '.', 'sub', 'sub')], []);
+  assert.deepEqual([...terraformFileset(directory, '.', 'a.tf/*.tf', 'a.tf/*.tf')], []);
+  assert.deepEqual([...terraformFileset(directory, '.', 'a**.tf', 'a**.tf')], ['a.tf']);
+  assert.deepEqual([...terraformFileset(directory, '.', '**.tf', '**.tf')], ['a.tf']);
+  assert.deepEqual([...terraformFileset(directory, '.', '{a.tf,{b.txt,.hidden}}', 'nested alternatives')].sort(),
+    ['.hidden', 'a.tf', 'b.txt']);
+  assert.throws(() => terraformFileset(directory, '.', 'trailing\\', 'trailing escape'), /trailing escape/u);
+});
+
+test('rejects non-regular paths', { skip: process.platform === 'win32' }, () => {
+  assert.throws(() => terraformFileExists(tmpdir(), '/dev/null', '/dev/null'), /not a regular file/u);
 });
 
 test('follows file and directory links while avoiding cycles', { skip: process.platform === 'win32' }, (t) => {

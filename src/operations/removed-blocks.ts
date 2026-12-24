@@ -97,12 +97,12 @@ export function prepareRemovedBlockDefinitions(
 
   const forgotten = forgetStateAddresses(initialState, [...forgottenAddresses]);
   const parsed = forgotten.addresses.length > 0 ? parseStateFile(forgotten.source) : undefined;
-  if (parsed && (parsed.diagnostics.length > 0 || !parsed.state)) {
+  if (parsed && parsed.diagnostics.length > 0) {
     throw new PlanningError(`Forgotten state is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
   }
 
   return {
-    state: parsed?.state ?? initialState,
+    state: parsed ? parsed.state! : initialState,
     ...(forgotten.addresses.length > 0 ? { source: forgotten.source } : {}),
     forgottenAddresses: forgotten.addresses,
     forgottenChanges: forgetChanges,
@@ -129,11 +129,11 @@ export function combineRemovedBlocks(
   const forgottenAddresses = [...new Set(blocks.flatMap((block) => block.forgottenAddresses))];
   const forgotten = forgetStateAddresses(initialState, forgottenAddresses);
   const parsed = forgotten.addresses.length ? parseStateFile(forgotten.source) : undefined;
-  if (parsed && (parsed.diagnostics.length || !parsed.state)) {
+  if (parsed && parsed.diagnostics.length) {
     throw new PlanningError(`Forgotten state is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
   }
   return {
-    state: parsed?.state ?? initialState,
+    state: parsed ? parsed.state! : initialState,
     ...(forgottenAddresses.length ? { source: forgotten.source } : {}),
     forgottenAddresses,
     forgottenChanges: blocks.flatMap((block) => block.forgottenChanges),
@@ -213,10 +213,10 @@ export function finishRemovedBlocks(
   const migratedState = plan.imported_state ?? plan.moved_state;
   if (migratedState) {
     const imported = parseStateFile(migratedState, plan.state_file);
-    if (imported.diagnostics.length > 0 || !imported.state) {
+    if (imported.diagnostics.length > 0) {
       throw new PlanningError(`Imported state cannot be combined with removed blocks: ${imported.diagnostics.map((item) => item.summary).join('; ')}`);
     }
-    forgottenSource = forgetStateAddresses(imported.state, prepared.forgottenAddresses).source;
+    forgottenSource = forgetStateAddresses(imported.state!, prepared.forgottenAddresses).source;
   }
 
   return {

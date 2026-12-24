@@ -35,6 +35,7 @@ try {
     c8, 'report', '--all', '--src=src', '--extension=.ts', '--extension=.js',
     '--include=src/**/*.ts', '--include=dist/**/*.js', '--exclude-after-remap', '--merge-async',
     `--temp-directory=${directory}`, '--reports-dir=coverage', '--reporter=text', '--reporter=json-summary', '--reporter=html',
+    '--reporter=json',
     ...(check ? ['--check-coverage', '--lines=99', '--functions=99', '--branches=99', '--statements=99'] : []),
   ], process.env);
   process.exitCode = testStatus || reportStatus;

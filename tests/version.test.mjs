@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import manifest from '../package.json' with { type: 'json' };
 import { TERRAFORM_CORE_VERSION, TERRAFORM_TYPESCRIPT_VERSION } from '../dist/version.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -49,6 +50,8 @@ test('reports the compatibility version and locked provider selections as JSON',
   assert.equal(plain.status, 0);
   assert.match(plain.stdout, new RegExp('Terraform TypeScript v' + TERRAFORM_TYPESCRIPT_VERSION.replaceAll('.', '\\.'), 'u'));
   assert.match(plain.stdout, /\+ provider registry\.terraform\.io\/hashicorp\/null v3\.2\.4/u);
+  assert.equal(run(directory, ['version', '-no-color']).status, 0);
+  assert.equal(run(directory, ['version', '--', '-unknown']).status, 0);
 });
 
 test('handles missing and invalid lock files and version options', (t) => {
@@ -71,4 +74,10 @@ test('matches the reference version JSON when available', { skip: !process.env.T
   assert.equal(actual.format_version, expected.format_version);
   assert.equal(actual.platform, expected.platform);
   assert.deepEqual(actual.provider_selections, expected.provider_selections);
+});
+
+test('--version reports the installed package release', (t) => {
+  const result = run(fixture(t), ['--version']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes(`Terraform TypeScript v${manifest.version} (`), result.stdout);
 });

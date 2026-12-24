@@ -52,6 +52,7 @@ test('compares values and converts whole numbers and fractions', () => {
   for (const [left, right, expected] of [['-Inf', '0', -1], ['Inf', '-Inf', 1], ['1.5', '1.25', 1], ['-0', '0', 0]]) {
     assert.equal(compareNumbers(parse(left), parse(right)), expected);
   }
+  assert.equal(compareNumbers(parse('-Inf'), parse('Inf')), -1);
   assert.equal(compareNumbers(parse('Inf'), parse('Inf')), 0);
   assert.equal(compareNumbers(parse('-Inf'), parse('-Inf')), 0);
   assert.equal(numbersEqual(parse('1.50'), parse('1.5')), true);
@@ -63,6 +64,74 @@ test('compares values and converts whole numbers and fractions', () => {
   assert.throws(() => numberFromFraction(1n, 0n), /Division by zero/);
   assert.equal(render(numberFromFraction(3n, -8n)), '-0.375');
   assert.equal(numberToString(parse('1.25'), 2), '1.25');
+});
+
+test('covers numeric formatting boundaries and arithmetic identities', () => {
+  assert.equal(render(parse('.5')), '0.5');
+  assert.equal(render(parse('5.')), '5');
+  assert.equal(render(parse('1e+3')), '1000');
+  assert.equal(render(parse('-0e-8')), '-0');
+  assert.equal(render(numberFromFraction(0n, 9n)), '0');
+  assert.equal(render(absoluteNumber(parse('2'))), '2');
+  assert.equal(render(negateNumber(numberFromFloat64(-0))), '0');
+  assert.equal(negateNumber(numberFromFloat64(-0)).precision, 53);
+
+  assert.equal(render(addNumbers(parse('Inf'), parse('Inf'))), '+Inf');
+  assert.equal(render(addNumbers(parse('-Inf'), parse('-Inf'))), '-Inf');
+  assert.equal(render(divideNumbers(parse('Inf'), parse('-2'))), '-Inf');
+  assert.equal(render(divideNumbers(parse('-Inf'), parse('-2'))), '+Inf');
+  assert.equal(compareNumbers(parse('-Inf'), parse('-Inf')), 0);
+  assert.equal(compareNumbers(parse('3'), parse('3')), 0);
+  assert.equal(compareNumbers(parse('3'), parse('4')), -1);
+  assert.equal(compareNumbers(parse('Inf'), parse('2')), 1);
+  assert.equal(compareNumbers(parse('2'), parse('Inf')), -1);
+  assert.equal(compareNumbers(parse('2'), parse('-Inf')), 1);
+  assert.equal(numbersEqual(parse('3'), parse('3')), true);
+  assert.equal(numbersEqual(parse('1.5'), parse('1.5')), true);
+
+  assert.equal(numberToSignificantString(parse('12'), 4), '12');
+  assert.equal(numberToSignificantString(parse('12.34'), 4), '12.34');
+  assert.equal(numberToSignificantString(parse('0.0012'), 4), '0.0012');
+  assert.equal(numberToSignificantString(parse('-0'), 4), '-0');
+  assert.equal(numberToSignificantString(parse('-Inf'), 4), '-Inf');
+  assert.equal(numberToString({ numerator: 1n, denominator: 3n }, 5), '0.33333');
+  assert.equal(numberToString({ numerator: -1n, denominator: 3n }, 5), '-0.33333');
+  assert.equal(numberToString({ numerator: 1n, denominator: 5n }, 3), '0.2');
+  assert.equal(numberToString(parse('-1.25'), 2), '-1.25');
+  assert.equal(numberToString(parse('0.0001')), '0.0001');
+  assert.equal(numberToString(parse('1000000')), '1000000');
+  assert.equal(render(floorNumber({ numerator: 3n, denominator: -2n })), '-2');
+  assert.equal(render(ceilNumber({ numerator: 3n, denominator: -2n })), '-1');
+});
+
+test('shortest decimal strings round-trip deterministic floating-point values', () => {
+  const values = [Number.MIN_VALUE, Number.MAX_VALUE, 1e-300, -1e-300, 1e20, -1e20, Math.PI, -Math.E];
+  for (let index = 1; index <= 64; index += 1) {
+    const magnitude = 10 ** ((index % 25) - 12);
+    values.push((index % 2 === 0 ? -1 : 1) * (Math.sqrt(index) + index / 17) * magnitude);
+  }
+
+  let seed = 0x1234abcd;
+  const bits = new DataView(new ArrayBuffer(8));
+  for (let index = 0; index < 512; index += 1) {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    const high = seed >>> 0;
+    seed = Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+    const low = seed;
+    const exponent = BigInt((high >>> 20) % 2047);
+    const fraction = (BigInt(high & 0xfffff) << 32n) | BigInt(low);
+    const sign = BigInt(high & 0x80000000 ? 1 : 0);
+    bits.setBigUint64(0, (sign << 63n) | (exponent << 52n) | fraction);
+    const value = bits.getFloat64(0);
+    if (Number.isFinite(value)) values.push(value);
+  }
+
+  for (const value of values) {
+    const rendered = numberToString(numberFromFloat64(value));
+    assert.ok(numbersEqual(numberFromFloat64(Number(rendered)), numberFromFloat64(value)), `${value} -> ${rendered}`);
+  }
 });
 
 test('round-trips floating-point limits and formats significant digits', () => {

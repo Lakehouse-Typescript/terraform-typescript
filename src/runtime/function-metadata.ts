@@ -135,9 +135,12 @@ function signatureMetadata([returnType, parameters, variadic]: FunctionSignature
 }
 
 export function functionMetadata(): object {
-  const entries = Object.entries(functionSignatures).flatMap(([name, signature]) => {
+  const entries = new Map<string, object>();
+  for (const [name, signature] of Object.entries(functionSignatures)) {
     const metadata = signatureMetadata(signature, descriptions[name as keyof typeof descriptions]);
-    return [[name, metadata], [`core::${name}`, metadata]] as const;
-  }).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
-  return { format_version: '1.0', function_signatures: Object.fromEntries(entries) };
+    entries.set(name, metadata);
+    entries.set(`core::${name}`, metadata);
+  }
+  const sortedEntries = [...entries.keys()].sort().map((name): [string, object] => [name, entries.get(name)!]);
+  return { format_version: '1.0', function_signatures: Object.fromEntries(sortedEntries) };
 }

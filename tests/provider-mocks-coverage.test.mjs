@@ -188,6 +188,20 @@ test('fills nested attributes across objects and lists', () => {
   assert.equal(unknownSettings.value.get('settings').state, 'unknown');
 });
 
+test('ignores malformed defaults for map-shaped nested attributes', () => {
+  const nestedAttributes = new Map([
+    ['id', attribute('id', stringType, { computed: true })],
+  ]);
+  const nestedType = { kind: 'object', attributes: new Map([['id', stringType]]) };
+  const schema = block([attribute('entries', { kind: 'map', elementType: nestedType }, {
+    nestedMode: 'map', nestedAttributes,
+  })]);
+  const configured = object({ entries: mapValue(new Map([['first', object({ id: typedNull(stringType) })]])) });
+  const result = applyProviderMockValues(configured, schema, new Map([['entries', stringValue('invalid defaults')]]), false);
+
+  assert.equal(result.value.get('entries').value.get('first').value.get('id').state, 'unknown');
+});
+
 test('applies nested MAP defaults to matching entries and preserves unmodeled fields', () => {
   const nestedAttributes = new Map([
     ['id', attribute('id', stringType, { computed: true })],

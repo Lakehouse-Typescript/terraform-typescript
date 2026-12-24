@@ -6,14 +6,18 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { loadConfiguration } from '../dist/config/loader.js';
-import { applyProviderExecutionPlan } from '../dist/operations/provider-apply.js';
+import { parseHcl } from '../dist/hcl/parser.js';
+import { applyProviderExecutionPlan, throwProviderDiagnostics } from '../dist/operations/provider-apply.js';
+import { buildExecutionPlanWithOutputs } from '../dist/operations/planning.js';
 import { buildProviderExecutionPlan } from '../dist/operations/provider-planning.js';
+import { finishRemovedBlocks, prepareRemovedBlocks } from '../dist/operations/removed-blocks.js';
 import { decodeDynamicValue, encodeDynamicValue } from '../dist/providers/dynamic-value.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 import { dynamicType, objectValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 
 const source = 'registry.terraform.io/example/example';
 const provider = fileURLToPath(new URL('./fixtures/identity-provider.mjs', import.meta.url));
+const actionProvider = fileURLToPath(new URL('./fixtures/action-provider.mjs', import.meta.url));
 const ephemeralProvider = fileURLToPath(new URL('./fixtures/ephemeral-provider.mjs', import.meta.url));
 const skip = process.platform === 'win32';
 
@@ -104,6 +108,63 @@ output "resource_id" { value = example_item.item.id }
   });
 });
 
+test('formats provider warnings and reports malformed provider diagnostics', () => {
+  const writes = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    writes.push(String(chunk));
+    return true;
+  };
+  try {
+    throwProviderDiagnostics(undefined, 'example');
+    throwProviderDiagnostics([], 'example');
+    throwProviderDiagnostics([
+      { severity: 'WARNING', summary: 'Heads up', detail: 'first detail' },
+    ], 'example', 'example_item.item');
+    throwProviderDiagnostics([{ severity: 'warning', summary: 'Without address' }], 'example');
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+
+  assert.deepEqual(writes, [
+    'Warning from provider example for example_item.item: Heads up: first detail\n',
+    'Warning from provider example: Without address\n',
+  ]);
+  assert.throws(() => throwProviderDiagnostics([null], 'example'), /returned an invalid diagnostic/u);
+  assert.throws(() => throwProviderDiagnostics([
+    { severity: 1, summary: 2, detail: 3 },
+  ], 'example'), /Provider example: Provider error/u);
+  assert.throws(() => throwProviderDiagnostics([
+    { severity: 'ERROR', summary: 'Rejected', detail: 'bad value' },
+  ], 'example', 'example_item.item'), /Provider example for example_item\.item: Rejected: bad value/u);
+});
+
+test('rejects a saved provider operation scope that is not an object', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t);
+    const operation = project.plan.provider_operations[0];
+    const resourceScope = Buffer.from(encodeDynamicValue(stringValue('invalid scope'), dynamicType).msgpack).toString('base64');
+    const plan = {
+      ...project.plan,
+      provider_operations: [{ ...operation, resource_scope: resourceScope }],
+    };
+
+    await assert.rejects(applyProviderExecutionPlan(plan, project.initialState, async () => {}),
+      /Saved expression scope is not a known object/u);
+  });
+});
+
+test('rejects provider resource configuration that remains unknown during apply', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, `variable "name" { type = string }
+resource "example_item" "item" { name = var.name }
+`, provider, { variables: new Map([['name', unknownValue(stringType)]]) });
+
+    await assert.rejects(applyProviderExecutionPlan(project.plan, project.initialState, async () => {}),
+      /still has unknown configuration values during apply/u);
+  });
+});
+
 test('applies and removes terraform_data state through a provider execution plan', { skip }, async (t) => {
   await withEnvironment(fixtureEnvironment, async () => {
     const project = await createPlan(t, 'resource "terraform_data" "item" { input = "one" }\n');
@@ -176,6 +237,48 @@ test('rejects provider runtime, schema, configuration, and apply failures', { sk
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_APPLY_DIAGNOSTIC: '1' }), /Apply rejected by fixture/u);
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_PLAN_DEFERRED: '1' }), /deferred planning example_item\.item during apply/u);
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_PLAN_MISSING_STATE: '1' }), /no final planned state for example_item\.item/u);
+
+    const missingProvider = await createPlan(t);
+    rmSync(join(missingProvider.directory, '.terraform', 'providers'), { recursive: true, force: true });
+    await assert.rejects(applyProviderExecutionPlan(missingProvider.plan, missingProvider.initialState, async () => {}),
+      /is not installed for this platform/u);
+  });
+});
+
+test('taints a created resource when its saved action condition fails during apply', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, `action "example_record" "run" {
+  config { message = "called" }
+}
+resource "terraform_data" "item" {
+  input = "ready"
+  lifecycle {
+    action_trigger {
+      events = [after_create]
+      actions = [action.example_record.run]
+      condition = true
+      on_failure = taint
+    }
+  }
+}
+`, actionProvider);
+    const parsed = parseHcl('output "invalid" { value = 1 }', 'invalid-condition.tf');
+    assert.deepEqual(parsed.diagnostics, []);
+    const output = parsed.body.items.find((item) => item.kind === 'block' && item.type === 'output');
+    assert.ok(output && output.kind === 'block');
+    const attribute = output.body.items.find((item) => item.kind === 'attribute' && item.name === 'value');
+    assert.ok(attribute && attribute.kind === 'attribute');
+    const plan = {
+      ...project.plan,
+      action_invocations: project.plan.action_invocations.map((operation) => ({
+        ...operation,
+        trigger: { ...operation.trigger, condition: attribute.value },
+      })),
+    };
+    const writes = [];
+
+    await assert.rejects(applyProviderExecutionPlan(plan, project.initialState, async (value) => writes.push(value)), /converted to bool/u);
+    assert.equal(JSON.parse(writes.at(-1)).resources[0].instances[0].status, 'tainted');
   });
 });
 
@@ -196,6 +299,7 @@ locals { temporary_token = ephemeral.example_token.session.result }
     const readLeaseEvents = () => readFileSync(eventsPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
       .filter((event) => event.type === 'open' || event.type === 'close');
 
+    await assert.rejects(apply({ TF_EPHEMERAL_FIXTURE_OMIT_SCHEMA: '1' }), /no longer defines ephemeral resource/u);
     await apply();
     assert.deepEqual(readLeaseEvents().map((event) => event.type), ['open', 'close']);
 
@@ -308,6 +412,32 @@ resource "example_item" "item" { name = terraform_data.source.output }
   });
 });
 
+test('rejects an apply-time provider replacement missing from the saved plan', { skip }, async (t) => {
+  await withEnvironment({ ...fixtureEnvironment, TF_IDENTITY_FIXTURE_REPLACE_ON_NAME: '1' }, async () => {
+    const project = await createPlan(t);
+    const created = parseStateFile(await applyProviderExecutionPlan(project.plan, project.initialState, async () => {}));
+    assert.ok(created.state);
+    const main = join(project.directory, 'main.tf');
+    writeFileSync(main, readFileSync(main, 'utf8').replace('name = "one"', 'name = "two"'));
+    const configuration = await loadConfiguration(project.directory);
+    const planned = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile: join(project.directory, 'terraform.tfstate'),
+      configuration,
+      state: created.state,
+    });
+    assert.equal(planned.provider_operations[0].action, 'replace');
+    const stale = {
+      ...planned,
+      provider_operations: planned.provider_operations.map((operation) => ({ ...operation, action: 'update' })),
+    };
+
+    await assert.rejects(applyProviderExecutionPlan(stale, created.state, async () => {}),
+      /requires replacing example_item\.item during apply planning/u);
+  });
+});
+
 test('saves only referenced provider resources in expression scopes', { skip }, async (t) => {
   await withEnvironment(fixtureEnvironment, async () => {
     const project = await createPlan(t, `locals { selected = example_item.source.id }
@@ -328,6 +458,13 @@ resource "example_item" "consumer" { name = local.selected }
 test('rejects unknown apply results and non-null resource deletion results', { skip }, async (t) => {
   await withEnvironment(fixtureEnvironment, async () => {
     const create = await createPlan(t);
+    const invalidSensitivePaths = {
+      ...create.plan,
+      provider_operations: create.plan.provider_operations.map((operation) => ({ ...operation, sensitive_paths: '{invalid' })),
+    };
+    await assert.rejects(applyProviderExecutionPlan(invalidSensitivePaths, create.initialState, async () => {}),
+      /Saved plan sensitive paths are invalid/u);
+
     await assert.rejects(withEnvironment({ TF_IDENTITY_FIXTURE_UNKNOWN_APPLY_STATE: '1' }, () => applyProviderExecutionPlan(
       create.plan,
       create.initialState,
@@ -356,6 +493,43 @@ test('rejects unknown apply results and non-null resource deletion results', { s
       created.state,
       async () => {},
     )), /returned a non-null state while deleting/u);
+  });
+});
+
+test('rejects provider results that change known planned resource values', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t);
+    const operation = project.plan.provider_operations[0];
+    const resourceType = { kind: 'object', attributes: new Map([['id', stringType], ['name', stringType]]) };
+    const planned = decodeDynamicValue({ msgpack: Buffer.from(operation.planned_state, 'base64') }, resourceType);
+    assert.equal(planned.type.kind, 'object');
+    const changed = objectValue(new Map([...(planned.value), ['name', stringValue('stale-plan')]]));
+    const plannedState = Buffer.from(encodeDynamicValue(changed, planned.type).msgpack).toString('base64');
+    const stale = {
+      ...project.plan,
+      provider_operations: [{ ...operation, planned_state: plannedState }],
+    };
+
+    await assert.rejects(applyProviderExecutionPlan(stale, project.initialState, async () => {}),
+      /changed a known planned value at example_item\.item\.name during apply planning/u);
+  });
+});
+
+test('rejects a provider identity that disagrees with the saved plan', { skip }, async (t) => {
+  await withEnvironment({ ...fixtureEnvironment, TF_IDENTITY_FIXTURE_KNOWN_PLAN: '1' }, async () => {
+    const project = await createPlan(t);
+    const operation = project.plan.provider_operations[0];
+    const identityType = { kind: 'object', attributes: new Map([['id', stringType]]) };
+    const staleIdentity = Buffer.from(encodeDynamicValue(
+      objectValue(new Map([['id', stringValue('stale-id')]])), identityType,
+    ).msgpack).toString('base64');
+    const plan = {
+      ...project.plan,
+      provider_operations: [{ ...operation, planned_identity: staleIdentity }],
+    };
+
+    await assert.rejects(applyProviderExecutionPlan(plan, project.initialState, async () => {}),
+      /inconsistent planned identity for example_item\.item/u);
   });
 });
 
@@ -410,9 +584,76 @@ output "lookup_id" { value = data.example_lookup.item.id }
     }, project.initialState, async () => {}));
     await assert.rejects(apply({ schema_version: operation.schema_version + 1 }),
       /data source schema for example_lookup is version .* saved plan requires/u);
+    await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_OMIT_DATA: '1' }),
+      /Provider schema for data source example_lookup is unavailable/u);
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_DATA_DEFERRED: '1' }), /deferred data source data\.example_lookup\.item during apply/u);
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_DATA_MISSING_STATE: '1' }), /Provider returned no state for data\.example_lookup\.item/u);
     await assert.rejects(apply({}, { TF_IDENTITY_FIXTURE_DATA_INCOMPLETE: '1' }), /unknown value at data\.example_lookup\.item\.id/u);
+  });
+});
+
+test('applies known provider data defaults from a mock provider', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, 'data "example_lookup" "item" { name = "one" }\n', provider, {
+      testMockProviders: new Map([['example|', {
+        overrideDuring: 'plan',
+        resources: new Map(),
+        dataSources: new Map([['example_lookup', { defaults: new Map([['id', stringValue('mocked-id')]]) }]]),
+      }]]),
+    });
+    assert.ok(project.plan.provider_data_operations?.[0]?.test_mock);
+    const source = await applyProviderExecutionPlan(project.plan, project.initialState, async () => {});
+    const saved = JSON.parse(source);
+
+    assert.equal(saved.resources[0].instances[0].attributes.id, 'mocked-id');
+  });
+});
+
+test('applies deferred provider data with apply-time mock defaults', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, 'data "example_lookup" "item" { name = "one" }\n', provider, {
+      testMockProviders: new Map([['example|', {
+        overrideDuring: 'apply',
+        resources: new Map(),
+        dataSources: new Map([['example_lookup', { defaults: new Map([['id', stringValue('mocked-id')]]) }]]),
+      }]]),
+    });
+
+    assert.equal(project.plan.provider_data_operations?.[0]?.planned_value, undefined);
+    assert.ok(project.plan.provider_data_operations?.[0]?.test_mock);
+    const source = await applyProviderExecutionPlan(project.plan, project.initialState, async () => {});
+    const saved = JSON.parse(source);
+    assert.equal(saved.resources[0].instances[0].attributes.id, 'mocked-id');
+  });
+});
+
+test('reapplies test mock defaults when replacing a mocked provider resource', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const testMockProviders = new Map([['example|', {
+      overrideDuring: 'plan',
+      resources: new Map([['example_item', { defaults: new Map([['id', stringValue('mocked-id')]]) }]]),
+      dataSources: new Map(),
+    }]]);
+    const project = await createPlan(t, 'resource "example_item" "item" { name = "one" }\n', provider, { testMockProviders });
+    const created = parseStateFile(await applyProviderExecutionPlan(project.plan, project.initialState, async () => {}));
+    assert.ok(created.state);
+    const configuration = await loadConfiguration(project.directory);
+    const planned = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile: join(project.directory, 'terraform.tfstate'),
+      configuration,
+      state: created.state,
+      forceReplaceAddresses: ['example_item.item'],
+      testMockProviders,
+    });
+    const replacement = {
+      ...planned,
+      provider_operations: planned.provider_operations.map((operation) => ({ ...operation, create_before_destroy: true })),
+    };
+
+    const source = await applyProviderExecutionPlan(replacement, created.state, async () => {});
+    assert.equal(JSON.parse(source).resources[0].instances.find((instance) => !instance.deposed).attributes.id, 'mocked-id');
   });
 });
 
@@ -515,5 +756,47 @@ output "resource_id" { value = example_item.item.id }
     await assert.rejects(applyProviderExecutionPlan(project.plan, project.initialState, async () => {
       throw new Error('fixture state write failed');
     }), /fixture state write failed/u);
+  });
+});
+
+test('runs removed-block destroy provisioners during apply', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t, 'resource "terraform_data" "item" { input = "saved-value" }\n');
+    const createdSource = await applyProviderExecutionPlan(project.plan, project.initialState, async () => {});
+    const created = parseStateFile(createdSource);
+    assert.ok(created.state);
+
+    writeFileSync(join(project.directory, 'main.tf'), `variable "marker" { default = "saved-scope" }
+removed {
+  from = terraform_data.item
+  provisioner "local-exec" {
+    when = destroy
+    command = "printf '%s' \\"\${var.marker}\\" > removed.txt"
+  }
+}
+`);
+    const configuration = await loadConfiguration(project.directory);
+    const planned = buildExecutionPlanWithOutputs(
+      project.directory,
+      'default',
+      join(project.directory, 'terraform.tfstate'),
+      configuration,
+      created.state,
+    );
+    const removalPlan = finishRemovedBlocks(
+      planned.plan,
+      prepareRemovedBlocks(configuration, created.state, false),
+      created.state,
+    );
+    assert.equal(removalPlan.removed_provisioners?.length, 1);
+    const savedScope = decodeDynamicValue({
+      msgpack: Buffer.from(removalPlan.removed_provisioners[0].scope, 'base64'),
+    }, dynamicType);
+    assert.equal(savedScope.state, 'known');
+    assert.equal(savedScope.value.get('var')?.value.get('marker')?.value, 'saved-scope');
+
+    const removedSource = await applyProviderExecutionPlan(removalPlan, created.state, async () => {});
+    assert.equal(readFileSync(join(project.directory, 'removed.txt'), 'utf8'), 'saved-scope');
+    assert.deepEqual(parseStateFile(removedSource).state?.resources, []);
   });
 });

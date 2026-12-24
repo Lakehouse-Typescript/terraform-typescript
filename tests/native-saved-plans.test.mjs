@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -213,7 +213,9 @@ output "id" { value = example_private.item.id }
   const platform = process.platform + '_' + (process.arch === 'x64' ? 'amd64' : process.arch);
   const bin = join(mirror, 'registry.terraform.io/acme/example/1.0.0', platform);
   mkdirSync(bin, { recursive: true });
-  symlinkSync(privateProvider, join(bin, 'terraform-provider-example_v1.0.0'));
+  const provider = join(bin, 'terraform-provider-example_v1.0.0');
+  copyFileSync(privateProvider, provider);
+  chmodSync(provider, 0o755);
   run(['init', '-plugin-dir=' + mirror], true);
   run(['plan', '-var=name=one', '-out=create'], true);
   run(['apply', 'create']);

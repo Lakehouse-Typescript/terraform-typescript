@@ -44,6 +44,29 @@ test('evaluates concrete list, set, and map collection branches', () => {
   assert.equal(evaluate('merge(tomap({ first = 1 }), null)').type.kind, 'object');
 });
 
+test('covers mixed collection and unknown-result boundaries', () => {
+  const transposed = evaluate('transpose({ z = ["last"], a = ["first"] })');
+  assert.deepEqual([...transposed.value.keys()], ['first', 'last']);
+
+  const csv = evaluate('csvdecode("name,value\\r\\nAda,1\\r\\n")');
+  assert.equal(csv.value.length, 1);
+
+  const dynamicProduct = evaluate('setproduct(var.value, [1])', { value: unknownValue({ kind: 'dynamic' }) });
+  const setProduct = evaluate('setproduct(var.value, toset([1]))', { value: unknownValue({ kind: 'dynamic' }) });
+  assert.equal(dynamicProduct.type.kind, 'dynamic');
+  assert.equal(setProduct.type.kind, 'set');
+
+  assert.equal(evaluate('format("value=%s", var.value)', { value: unknownValue(stringType) }).state, 'unknown');
+  assert.equal(evaluate('formatlist("%v", null)').value[0].value, 'null');
+
+  const mixedConcat = evaluate('concat(tolist([1]), [2, 3])');
+  assert.equal(mixedConcat.type.kind, 'tuple');
+  assert.deepEqual(mixedConcat.value.map((item) => item.value.numerator), [1n, 2n, 3n]);
+
+  assert.throws(() => evaluate('chunklist(tolist([1]), -1)'), /non-negative safe integer/);
+  assert.throws(() => evaluate('chunklist(tolist([1]), 9007199254740992)'), /non-negative safe integer/);
+});
+
 test('propagates indexed marks and catches failed can and try expressions', () => {
   const sensitiveMap = mapValue(new Map([['secret', stringValue('value')]]));
   const sensitiveKey = stringValue('secret', true);

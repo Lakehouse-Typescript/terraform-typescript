@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { createConnection } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import forge from 'node-forge';
 import test from 'node:test';
 import {
   acquireKubernetesStateLock,
@@ -23,6 +26,7 @@ function apiFixture(t) {
   const requests = [];
   const conflicts = [];
   let invalidJsonResponse = false;
+  let emptyResponse = false;
   let omitListItems = false;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -53,6 +57,11 @@ function apiFixture(t) {
     if (invalidJsonResponse) {
       invalidJsonResponse = false;
       response.writeHead(200, { 'Content-Type': 'application/json' }).end('{broken');
+      return;
+    }
+    if (emptyResponse) {
+      emptyResponse = false;
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end();
       return;
     }
     if (request.method === 'GET' && !name) {
@@ -124,6 +133,7 @@ function apiFixture(t) {
       }, workspace);
       resolve({ address, location, secrets, leases, requests, conflicts,
         setInvalidJsonResponse: () => { invalidJsonResponse = true; },
+        setEmptyResponse: () => { emptyResponse = true; },
         omitNextListItems: () => { omitListItems = true; } });
     });
   });
@@ -356,12 +366,14 @@ test('uses in-cluster service settings and resolves relative exec credential com
     delete process.env.KUBERNETES_SERVICE_PORT;
     await assert.rejects(readKubernetesState(api.location('default', { in_cluster_config: true })), /service host and port/);
 
-    process.env.KUBERNETES_SERVICE_HOST = '2001:db8::1';
     process.env.KUBERNETES_SERVICE_PORT = '443';
-    assert.equal(await readKubernetesState(api.location('default', {
-      in_cluster_config: true,
-      cluster_ca_certificate: 'fixture-ca',
-    })), undefined);
+    for (const host of ['2001:db8::1', '[2001:db8::1]']) {
+      process.env.KUBERNETES_SERVICE_HOST = host;
+      assert.equal(await readKubernetesState(api.location('default', {
+        in_cluster_config: true,
+        cluster_ca_certificate: 'fixture-ca',
+      })), undefined);
+    }
   } finally {
     if (previousHost === undefined) delete process.env.KUBERNETES_SERVICE_HOST;
     else process.env.KUBERNETES_SERVICE_HOST = previousHost;
@@ -390,4 +402,225 @@ test('uses in-cluster service settings and resolves relative exec credential com
   const configured = createKubernetesStateLocation({ secret_suffix: 'relative', config_path: configPath }, 'default');
   assert.equal(await readKubernetesState(configured), undefined);
   assert.equal(api.requests.at(-1).authorization, 'Bearer relative-token');
+});
+
+test('reports kubeconfig references to missing contexts, clusters, and users', async (t) => {
+  const api = await apiFixture(t);
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-kube-invalid-config-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const configurations = [
+    [{ 'current-context': 'missing', contexts: [], clusters: [], users: [] }, /selected Kubernetes context was not found/],
+    [{ 'current-context': 'selected', contexts: [{ name: 'selected', context: { cluster: 'missing' } }], clusters: [], users: [] },
+      /selected Kubernetes cluster was not found/],
+    [{ 'current-context': 'selected', contexts: [{ name: 'selected', context: { cluster: 'cluster', user: 'missing' } }],
+      clusters: [{ name: 'cluster', cluster: { server: api.address } }], users: [] }, /selected Kubernetes user was not found/],
+  ];
+  for (const [index, [configuration, error]] of configurations.entries()) {
+    const path = join(directory, `config-${index}.json`);
+    writeFileSync(path, JSON.stringify(configuration));
+    await assert.rejects(readKubernetesState(api.location('default', { config_path: path, load_config_file: true })), error);
+  }
+
+  const invalidRoot = join(directory, 'not-an-object.json');
+  writeFileSync(invalidRoot, '[]');
+  await assert.rejects(readKubernetesState(api.location('default', { config_path: invalidRoot, load_config_file: true })),
+    /configuration must be an object/);
+
+  const malformedCluster = join(directory, 'malformed-cluster.json');
+  writeFileSync(malformedCluster, JSON.stringify({ clusters: [{ name: 'malformed', cluster: 'not-an-object' }] }));
+  await assert.rejects(readKubernetesState(api.location('default', { config_path: malformedCluster, load_config_file: true })),
+    /cluster\.server is missing/);
+
+  const malformedUser = join(directory, 'malformed-user.json');
+  writeFileSync(malformedUser, JSON.stringify({ users: [{ name: 'ignored', user: 'not-an-object' }] }));
+  assert.equal(await readKubernetesState(api.location('default', { config_path: malformedUser, load_config_file: true })), undefined);
+
+  const absent = api.location('default', { config_path: join(directory, 'absent.json'), load_config_file: true });
+  assert.equal(await readKubernetesState(absent), undefined);
+
+  const savedEnvironment = new Map(['HOME', 'KUBE_CONFIG_PATH', 'KUBE_CONFIG_PATHS', 'KUBECONFIG']
+    .map((name) => [name, process.env[name]]));
+  process.env.HOME = directory;
+  for (const name of ['KUBE_CONFIG_PATH', 'KUBE_CONFIG_PATHS', 'KUBECONFIG']) delete process.env[name];
+  try {
+    assert.equal(await readKubernetesState(api.location('default', { load_config_file: true })), undefined);
+    const homeConfig = join(directory, 'home-config.json');
+    writeFileSync(homeConfig, JSON.stringify({ clusters: [], users: [], contexts: [] }));
+    assert.equal(await readKubernetesState(api.location('default', {
+      config_path: '~/home-config.json', load_config_file: true,
+    })), undefined);
+    await assert.rejects(readKubernetesState(api.location('default', { config_path: '~', load_config_file: true })));
+  } finally {
+    for (const [name, value] of savedEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  const firstPath = join(directory, 'first-config.json');
+  const secondPath = join(directory, 'second-config.json');
+  writeFileSync(firstPath, JSON.stringify({ 'current-context': 'selected',
+    clusters: [{ name: 'cluster', cluster: { server: api.address } }],
+    contexts: [{ name: 'selected', context: { cluster: 'cluster' } }] }));
+  writeFileSync(secondPath, JSON.stringify({ 'current-context': 'later',
+    clusters: [{ name: 'later-cluster', cluster: { server: 'http://127.0.0.1:1' } }],
+    contexts: [{ name: 'later', context: { cluster: 'later-cluster' } }] }));
+  const merged = createKubernetesStateLocation({ secret_suffix: 'coverage', namespace: 'testing',
+    token: 'fixture-token', config_paths: [firstPath, secondPath], load_config_file: true }, 'default');
+  assert.equal(await readKubernetesState(merged), undefined);
+
+  api.omitNextListItems();
+  assert.equal(await readKubernetesState(api.location()), undefined);
+  api.setEmptyResponse();
+  assert.equal(await readKubernetesState(api.location()), undefined);
+});
+
+test('loads kubeconfig certificate files and applies basic authentication', async (t) => {
+  const api = await apiFixture(t);
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-kube-certificate-paths-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const filename of ['ca.pem', 'client.pem', 'client-key.pem']) writeFileSync(join(directory, filename), 'fixture data');
+  const configPath = join(directory, 'config.json');
+  writeFileSync(configPath, JSON.stringify({
+    apiVersion: 'v1', kind: 'Config', 'current-context': 'selected',
+    clusters: [{ name: 'cluster', cluster: { server: api.address, 'certificate-authority': 'ca.pem' } }],
+    users: [{ name: 'user', user: { 'client-certificate': 'client.pem', 'client-key': 'client-key.pem',
+      username: 'fixture-user', password: 'fixture-password' } }],
+    contexts: [{ name: 'selected', context: { cluster: 'cluster', user: 'user' } }],
+  }));
+  const savedEnvironment = new Map(['KUBE_TOKEN', 'KUBE_USER', 'KUBE_PASSWORD'].map((name) => [name, process.env[name]]));
+  for (const name of savedEnvironment.keys()) delete process.env[name];
+  try {
+    const location = createKubernetesStateLocation({ secret_suffix: 'coverage', namespace: 'testing',
+      config_path: configPath, load_config_file: true }, 'default');
+    assert.equal(await readKubernetesState(location), undefined);
+    assert.equal(api.requests.at(-1).authorization,
+      `Basic ${Buffer.from('fixture-user:fixture-password').toString('base64')}`);
+    const directCredentials = api.location('default', { token: '', username: 'direct-user', password: 'direct-password',
+      client_certificate: 'fixture-certificate', client_key: 'fixture-key' });
+    assert.equal(await readKubernetesState(directCredentials), undefined);
+    assert.equal(api.requests.at(-1).authorization,
+      `Basic ${Buffer.from('direct-user:direct-password').toString('base64')}`);
+  } finally {
+    for (const [name, value] of savedEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('uses fallback usernames when acquiring a Kubernetes lease', async (t) => {
+  const api = await apiFixture(t);
+  const savedEnvironment = new Map(['USER', 'USERNAME'].map((name) => [name, process.env[name]]));
+  try {
+    delete process.env.USER;
+    process.env.USERNAME = 'fixture-user';
+    const location = api.location();
+    const release = await acquireKubernetesStateLock(location, 'apply');
+    const lock = api.leases.get(`lock-${location.name}`);
+    assert.match(lock.metadata.annotations['app.terraform.io/lock-info'], /fixture-user@/);
+    await release();
+
+    delete process.env.USERNAME;
+    const fallbackLocation = api.location('fallback');
+    const releaseFallback = await acquireKubernetesStateLock(fallbackLocation, 'apply');
+    const fallbackLock = api.leases.get(`lock-${fallbackLocation.name}`);
+    assert.match(fallbackLock.metadata.annotations['app.terraform.io/lock-info'], /terraform@/);
+    await releaseFallback();
+  } finally {
+    for (const [name, value] of savedEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('uses a configured CA when calling an HTTPS Kubernetes API', async (t) => {
+  const keys = forge.pki.rsa.generateKeyPair(2048);
+  const certificate = forge.pki.createCertificate();
+  certificate.publicKey = keys.publicKey;
+  certificate.serialNumber = '02';
+  certificate.validity.notBefore = new Date(Date.now() - 60_000);
+  certificate.validity.notAfter = new Date(Date.now() + 3_600_000);
+  certificate.setSubject([{ name: 'commonName', value: '127.0.0.1' }]);
+  certificate.setIssuer(certificate.subject.attributes);
+  certificate.setExtensions([{ name: 'basicConstraints', cA: true }, {
+    name: 'subjectAltName', altNames: [{ type: 7, ip: '127.0.0.1' }],
+  }]);
+  certificate.sign(keys.privateKey, forge.md.sha256.create());
+  const cert = forge.pki.certificateToPem(certificate);
+  const server = createHttpsServer({ key: forge.pki.privateKeyToPem(keys.privateKey), cert }, (_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"items":[]}');
+  });
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+  t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
+  const host = `https://127.0.0.1:${server.address().port}`;
+  const location = createKubernetesStateLocation({ secret_suffix: 'secure', namespace: 'testing', host,
+    cluster_ca_certificate: cert, load_config_file: false }, 'default');
+  assert.equal(await readKubernetesState(location), undefined);
+  const insecure = createKubernetesStateLocation({ secret_suffix: 'secure-insecure', namespace: 'testing', host,
+    insecure: true, load_config_file: false }, 'default');
+  assert.equal(await readKubernetesState(insecure), undefined);
+  const stringInsecure = createKubernetesStateLocation({ secret_suffix: 'secure-string', namespace: 'testing', host,
+    insecure: 'true', cluster_ca_certificate: cert, load_config_file: false }, 'default');
+  assert.equal(await readKubernetesState(stringInsecure), undefined);
+  const stringSecure = createKubernetesStateLocation({ secret_suffix: 'secure-false-string', namespace: 'testing', host,
+    insecure: 'false', cluster_ca_certificate: cert, load_config_file: false }, 'default');
+  assert.equal(await readKubernetesState(stringSecure), undefined);
+});
+
+test('passes exec cluster information through a Kubernetes proxy', async (t) => {
+  const requests = [];
+  const target = createServer((request, response) => {
+    requests.push({ url: request.url, authorization: request.headers.authorization });
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"items":[]}');
+  });
+  await new Promise((resolve, reject) => target.listen(0, '127.0.0.1', resolve).once('error', reject));
+  t.after(() => new Promise((resolve, reject) => target.close((error) => error ? reject(error) : resolve())));
+  const targetAddress = `http://127.0.0.1:${target.address().port}`;
+  const proxy = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"items":[]}');
+  });
+  proxy.on('connect', (_request, socket, head) => {
+    const upstream = createConnection(target.address().port, '127.0.0.1');
+    upstream.once('connect', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on('error', (error) => socket.destroy(error));
+  });
+  await new Promise((resolve, reject) => proxy.listen(0, '127.0.0.1', resolve).once('error', reject));
+  t.after(() => new Promise((resolve, reject) => proxy.close((error) => error ? reject(error) : resolve())));
+  const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-kube-exec-proxy-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const caPath = join(directory, 'ca.pem');
+  const configPath = join(directory, 'config.json');
+  const plugin = join(directory, 'credential.mjs');
+  const infoPath = join(directory, 'exec-info.json');
+  writeFileSync(caPath, 'proxy CA fixture');
+  writeFileSync(plugin, `import { writeFileSync } from 'node:fs';
+writeFileSync(process.argv[2], process.env.KUBERNETES_EXEC_INFO);
+process.stdout.write(JSON.stringify({ apiVersion: 'client.authentication.k8s.io/v1beta1', kind: 'ExecCredential',
+  status: { token: 'proxy-token' } }));`);
+  writeFileSync(configPath, JSON.stringify({
+    apiVersion: 'v1', kind: 'Config', 'current-context': 'selected',
+    clusters: [{ name: 'cluster', cluster: { server: targetAddress, 'certificate-authority': 'ca.pem',
+      'tls-server-name': 'api.internal', 'insecure-skip-tls-verify': true, 'proxy-url': proxyUrl } }],
+    users: [{ name: 'user', user: { exec: { command: process.execPath, args: [plugin, infoPath],
+      interactiveMode: 'Never', provideClusterInfo: true } } }],
+    contexts: [{ name: 'selected', context: { cluster: 'cluster', user: 'user' } }],
+  }));
+  const location = createKubernetesStateLocation({ secret_suffix: 'proxy', namespace: 'testing',
+    config_path: configPath, load_config_file: true }, 'default');
+  assert.equal(await readKubernetesState(location), undefined);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].authorization, 'Bearer proxy-token');
+  const execInfo = JSON.parse((await import('node:fs')).readFileSync(infoPath, 'utf8'));
+  assert.equal(execInfo.apiVersion, 'client.authentication.k8s.io/v1beta1');
+  assert.equal(execInfo.spec.cluster['tls-server-name'], 'api.internal');
+  assert.equal(execInfo.spec.cluster['insecure-skip-tls-verify'], true);
+  assert.equal(execInfo.spec.cluster['certificate-authority-data'], Buffer.from('proxy CA fixture').toString('base64'));
+  assert.equal(execInfo.spec.cluster['proxy-url'], proxyUrl);
 });

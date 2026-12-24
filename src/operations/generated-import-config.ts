@@ -136,7 +136,7 @@ export async function generateImportConfiguration(options: {
       const resourceSchema = schema.resources.get(type);
       if (!resourceSchema) throw new PlanningError(`Provider ${JSON.stringify(source)} does not define resource ${JSON.stringify(type)}.`, block);
       const providerValue = evaluateProviderBlock(providerBlock, schema.provider, scope, { role: 'provider' });
-      const providerConfig = Buffer.from(encodeDynamicValue(providerValue, schema.provider.valueType).msgpack ?? []).toString('base64');
+      const providerConfig = Buffer.from(encodeDynamicValue(providerValue, schema.provider.valueType).msgpack!).toString('base64');
       const operation: ProviderChangeOperation = {
         source, provider_version: installed.version, protocol_version: protocol, provider_local_name: localName,
         ...(alias ? { provider_alias: alias } : {}), provider_config_explicit: !!providerBlock,

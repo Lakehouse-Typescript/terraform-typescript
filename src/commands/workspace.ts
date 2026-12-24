@@ -86,7 +86,7 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
       await createWorkspaceLocation(location);
       if (options.statePath !== undefined) {
         const source = await readStateFile(resolve(root, options.statePath));
-        if (source.diagnostics.length > 0 || !source.state) {
+        if (source.diagnostics.length > 0) {
           for (const diagnostic of source.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
           return 1;
         }
@@ -125,11 +125,12 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
       return 1;
     }
     const state = await readStateLocation(location);
-    if (state.diagnostics.length || !state.state) {
+    if (state.diagnostics.length) {
       for (const diagnostic of state.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    const populated = state.state.resources.length > 0 || state.state.outputs.properties.length > 0;
+    const selectedState = state.state!;
+    const populated = selectedState.resources.length > 0 || selectedState.outputs.properties.length > 0;
     if (populated && !parameters.includes('-force')) {
       process.stderr.write(`Workspace ${JSON.stringify(name)} contains state. Use -force to remove its state.\n`);
       return 1;
@@ -144,8 +145,9 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
       const release = await acquireStateLocationLock(location, 0, 'workspace delete');
       try {
         const current = await readStateLocation(location);
-        if (current.diagnostics.length || !current.state) throw new Error('The workspace state could not be read.');
-        if ((current.state.resources.length || current.state.outputs.properties.length) && !parameters.includes('-force')) {
+        if (current.diagnostics.length) throw new Error('The workspace state could not be read.');
+        const currentState = current.state!;
+        if ((currentState.resources.length || currentState.outputs.properties.length) && !parameters.includes('-force')) {
           throw new Error(`Workspace ${JSON.stringify(name)} contains state. Use -force to remove its state.`);
         }
         if (location.s3) await deleteS3State(location.s3);

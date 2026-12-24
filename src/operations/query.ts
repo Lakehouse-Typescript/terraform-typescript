@@ -49,6 +49,28 @@ export interface QueryCallbacks {
   readonly warning?: (summary: string, detail: string) => void;
 }
 
+export function queryDiagnostics(
+  value: unknown,
+  source: string,
+  onWarning?: QueryCallbacks['warning'],
+): boolean {
+  let warned = false;
+  if (!Array.isArray(value)) return warned;
+  const errors: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) throw new Error(`Provider ${source} returned an invalid diagnostic.`);
+    const diagnostic = item as Record<string, unknown>;
+    const summary = typeof diagnostic.summary === 'string' ? diagnostic.summary : 'Provider error';
+    const detail = typeof diagnostic.detail === 'string' ? diagnostic.detail : '';
+    if (String(diagnostic.severity).toLowerCase() === 'warning') {
+      warned = true;
+      onWarning?.(summary, detail);
+    } else errors.push(`${summary}${detail ? `\n${detail}` : ''}`);
+  }
+  if (errors.length) throw new Error(`Provider ${source}: ${errors.join('\n')}`);
+  return warned;
+}
+
 export { QueryError } from '../error-definitions.js';
 
 interface QueryProvider {
@@ -181,23 +203,8 @@ async function runResourceQueriesInRuntime(options: ResourceQueryOptions): Promi
     } finally { active.delete(key); }
   }
 
-  const diagnostics = (value: unknown, source: string): boolean => {
-    let warned = false;
-    if (!Array.isArray(value)) return warned;
-    const errors: string[] = [];
-    for (const item of value) {
-      if (typeof item !== 'object' || item === null) throw new Error(`Provider ${source} returned an invalid diagnostic.`);
-      const diagnostic = item as Record<string, unknown>;
-      const summary = typeof diagnostic.summary === 'string' ? diagnostic.summary : 'Provider error';
-      const detail = typeof diagnostic.detail === 'string' ? diagnostic.detail : '';
-      if (String(diagnostic.severity).toLowerCase() === 'warning') {
-        warned = true;
-        options.callbacks?.warning?.(summary, detail);
-      } else errors.push(`${summary}${detail ? `\n${detail}` : ''}`);
-    }
-    if (errors.length) throw new Error(`Provider ${source}: ${errors.join('\n')}`);
-    return warned;
-  };
+  const diagnostics = (value: unknown, source: string): boolean =>
+    queryDiagnostics(value, source, options.callbacks?.warning);
 
   const enter = (key: string): void => {
     if (active.has(key)) throw new Error(`Query dependency cycle includes ${JSON.stringify(key)}.`);
@@ -374,7 +381,7 @@ async function runResourceQueriesInRuntime(options: ResourceQueryOptions): Promi
   }
 }
 
-function containsUnknown(value: TerraformValue): boolean {
+export function containsUnknown(value: TerraformValue): boolean {
   if (value.state === 'unknown') return true;
   if (value.state !== 'known') return false;
   if (value.type.kind === 'object' || value.type.kind === 'map') {
@@ -427,7 +434,7 @@ export function validateListArguments(block: Block, scope: Readonly<Record<strin
   }
 }
 
-function queryArgument<T extends boolean>(block: Block, name: string, scope: Record<string, TerraformValue>, type: typeof boolType, fallback: T): boolean {
+export function queryArgument<T extends boolean>(block: Block, name: string, scope: Record<string, TerraformValue>, type: typeof boolType, fallback: T): boolean {
   const argument = block.body.items.find((item) => item.kind === 'attribute' && item.name === name);
   if (argument?.kind !== 'attribute') return fallback;
   const value = convertValueToType(evaluateExpression(argument.value, { scope }), type);
@@ -435,7 +442,7 @@ function queryArgument<T extends boolean>(block: Block, name: string, scope: Rec
   return value.value as boolean;
 }
 
-function queryLimit(block: Block, scope: Record<string, TerraformValue>): bigint {
+export function queryLimit(block: Block, scope: Record<string, TerraformValue>): bigint {
   const argument = block.body.items.find((item) => item.kind === 'attribute' && item.name === 'limit');
   if (argument?.kind !== 'attribute') return 100n;
   const value = convertValueToType(evaluateExpression(argument.value, { scope }), numberType);
@@ -445,11 +452,11 @@ function queryLimit(block: Block, scope: Record<string, TerraformValue>): bigint
   return limit;
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
+export function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function dynamic(value: unknown): ProtocolDynamicValue | undefined {
+export function dynamic(value: unknown): ProtocolDynamicValue | undefined {
   const item = record(value);
   if (!item) return undefined;
   const msgpack = item.msgpack instanceof Uint8Array && item.msgpack.length ? item.msgpack : undefined;
@@ -457,6 +464,6 @@ function dynamic(value: unknown): ProtocolDynamicValue | undefined {
   return msgpack || json ? { ...(msgpack ? { msgpack } : {}), ...(json ? { json } : {}) } : undefined;
 }
 
-function unimplemented(error: unknown): boolean {
+export function unimplemented(error: unknown): boolean {
   return error instanceof Error && ((error as Error & { code?: unknown }).code === 12 || /UNIMPLEMENTED/.test(error.message));
 }

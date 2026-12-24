@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 import { createPortableTerraformPlan, readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
+import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
+import { dynamicType, unknownValue } from '../dist/runtime/value.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const provider = fileURLToPath(new URL('./fixtures/identity-provider.mjs', import.meta.url));
@@ -65,6 +67,28 @@ check "health" {
   assert.ok(firstPlan.provider_data_operations?.[0]?.planned_value);
   assert.ok(firstPlan.provider_data_operations?.some((operation) => operation.check_name === 'health'));
   assert.equal(firstPlan.provider_operations?.length, 1);
+  const unsupportedData = await createPortableTerraformPlan({
+    ...firstPlan,
+    provider_data_operations: firstPlan.provider_data_operations.map((operation) => ({
+      ...operation,
+      type_name: 'example_missing_lookup',
+    })),
+  });
+  assert.deepEqual(unsupportedData, { reason: 'a data source is outside the portable subset' });
+  const unavailableData = await createPortableTerraformPlan({
+    ...firstPlan,
+    provider_data_operations: firstPlan.provider_data_operations.map((operation) => ({ ...operation, planned_value: undefined })),
+  });
+  assert.deepEqual(unavailableData, { reason: 'a deferred data source cannot be represented completely' });
+  const incompleteDataValue = Buffer.from(encodeDynamicValue(unknownValue(dynamicType), dynamicType).msgpack).toString('base64');
+  const incompleteData = await createPortableTerraformPlan({
+    ...firstPlan,
+    provider_data_operations: firstPlan.provider_data_operations.map((operation) => ({
+      ...operation,
+      planned_value: incompleteDataValue,
+    })),
+  });
+  assert.deepEqual(incompleteData, { reason: 'a data source value is incomplete' });
   const unknownResource = await createPortableTerraformPlan({
     ...firstPlan,
     provider_operations: firstPlan.provider_operations.map((operation) => ({ ...operation, type_name: 'missing_item' })),
@@ -122,5 +146,38 @@ resource "example_item" "item" { name = "one" }
   const refreshArchive = await readTerraformPlanArchive(readFileSync(join(directory, 'refresh')));
   const refreshPlan = readEmbeddedTerraformPlan(refreshArchive);
   assert.equal(refreshPlan.planning_mode, 'refresh-only');
-  assert.ok(refreshPlan.provider_operations?.some((operation) => operation.refresh_only));
+  const refreshedOperation = refreshPlan.provider_operations?.find((operation) => operation.refresh_only);
+  assert.ok(refreshedOperation);
+  const mismatchedRefresh = await createPortableTerraformPlan({
+    ...refreshPlan,
+    provider_operations: refreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, prior_private: Buffer.from('different private state').toString('base64') }
+      : operation),
+  });
+  assert.deepEqual(mismatchedRefresh, { reason: 'a refreshed resource does not match its prior state' });
+
+  const normalRefreshPlan = { ...refreshPlan, planning_mode: 'normal' };
+  const mismatchedBinding = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    provider_operations: normalRefreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, provider_alias: 'unconfigured' }
+      : operation),
+  });
+  assert.deepEqual(mismatchedBinding, { reason: 'a refreshed resource binding or identity changed' });
+
+  const mismatchedPrior = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    provider_operations: normalRefreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, prior_state: operation.planned_state }
+      : operation),
+  });
+  assert.deepEqual(mismatchedPrior, { reason: 'a refreshed resource does not match its prior state' });
+
+  const mismatchedAction = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    provider_operations: normalRefreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, action: 'delete' }
+      : operation),
+  });
+  assert.deepEqual(mismatchedAction, { reason: 'a refreshed resource does not match its prior state' });
 });

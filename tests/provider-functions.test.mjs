@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
-import { dynamicType, stringType, unknownValue } from '../dist/runtime/value.js';
+import { callTerraformBuiltinFunction, isWhollyKnown, renderExpression } from '../dist/runtime/terraform-provider-functions.js';
+import { booleanValue, dynamicType, listValue, numberValue, objectValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const cli = join(root, 'dist/cli.js');
@@ -89,6 +90,37 @@ test('built-in provider functions encode and decode Terraform expressions', (t) 
 test('unknown dynamic values retain their concrete type on the provider wire', () => {
   const encoded = encodeDynamicValue(unknownValue(stringType), dynamicType);
   assert.equal(Buffer.from(encoded.msgpack).toString('hex'), '92c40822737472696e6722d40000');
+});
+
+test('rejects malformed built-in provider function inputs', () => {
+  assert.throws(() => callTerraformBuiltinFunction('decode_tfvars', [stringValue('value =')]), /Invalid tfvars syntax/);
+  assert.throws(() => callTerraformBuiltinFunction('decode_tfvars', [stringValue('resource "example" {}')]), /blocks are not allowed/);
+  assert.throws(() => callTerraformBuiltinFunction('encode_tfvars', [stringValue('value')]), /must be an object/);
+});
+
+test('provider function helpers preserve marks and render complete HCL value shapes', () => {
+  const unknown = unknownValue(stringType);
+  assert.equal(isWhollyKnown(unknown), false);
+  assert.equal(isWhollyKnown(objectValue(new Map([['nested', listValue([unknown])]]))), false);
+  assert.equal(isWhollyKnown(objectValue(new Map())), true);
+  assert.throws(() => renderExpression(numberValue('Inf')), /Cannot encode infinity/u);
+  assert.equal(renderExpression(booleanValue(false)), 'false');
+  assert.equal(renderExpression(stringValue('${value}%{if true}\n')), '"$${value}%%{if true}\\n"');
+  assert.equal(renderExpression(objectValue(new Map([
+    ['z-key', stringValue('last')], ['a', numberValue(2n)],
+  ]))), '{\na = 2\nz-key = "last"\n}');
+  assert.throws(() => renderExpression(unknownValue()), /unknown value/u);
+  assert.throws(() => callTerraformBuiltinFunction('unknown', [stringValue('value')]), /Unknown provider function/u);
+  assert.throws(() => callTerraformBuiltinFunction('encode_expr', []), /Exactly one argument/u);
+  assert.throws(() => callTerraformBuiltinFunction('encode_expr', [stringValue('a'), stringValue('b')]), /Exactly one argument/u);
+  assert.equal(callTerraformBuiltinFunction('decode_tfvars', [unknown]).state, 'unknown');
+  assert.equal(callTerraformBuiltinFunction('encode_expr', [unknown]).state, 'unknown');
+
+  const ephemeral = stringValue('value');
+  ephemeral.ephemeral = true;
+  const encoded = callTerraformBuiltinFunction('encode_expr', [ephemeral]);
+  assert.equal(encoded.value, '"value"');
+  assert.equal(encoded.ephemeral, true);
 });
 
 test('provider functions in dynamic templates survive saved plans', (t) => {

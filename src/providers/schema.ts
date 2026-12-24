@@ -272,11 +272,13 @@ export function parseLockedProviderSelections(source: string): Map<string, Locke
       throw new Error(`Provider lock entry ${JSON.stringify(item.labels[0])} has invalid constraints.`);
     }
     if (hashes && hashes.kind !== 'tuple') throw new Error(`Provider lock entry ${JSON.stringify(item.labels[0])} has invalid hashes.`);
-    if (hashes?.kind === 'tuple' && hashes.items.some((value) => value.kind !== 'literal' || value.literalType !== 'string')) {
-      throw new Error(`Provider lock entry ${JSON.stringify(item.labels[0])} has invalid hashes.`);
-    }
     const hashValues = hashes?.kind === 'tuple'
-      ? hashes.items.flatMap((value) => value.kind === 'literal' && value.literalType === 'string' ? [String(value.value)] : [])
+      ? hashes.items.map((value) => {
+        if (value.kind !== 'literal' || value.literalType !== 'string') {
+          throw new Error(`Provider lock entry ${JSON.stringify(item.labels[0])} has invalid hashes.`);
+        }
+        return String(value.value);
+      })
       : [];
     const source = normalizeProviderSource(item.labels[0]);
     if (selections.has(source)) throw new Error(`Provider lock file contains more than one selection for ${JSON.stringify(source)}.`);
@@ -385,16 +387,16 @@ function providerArch(): string {
   return value;
 }
 
-function compareVersions(left: string, right: string): number {
+export function compareVersions(left: string, right: string): number {
   const leftParts = versionParts(left);
   const rightParts = versionParts(right);
   if (!leftParts || !rightParts) return left.localeCompare(right);
   for (const index of [0, 1, 2] as const) {
-    const difference = (leftParts[index] ?? 0) - (rightParts[index] ?? 0);
+    const difference = leftParts[index] - rightParts[index];
     if (difference !== 0) return difference;
   }
-  const leftPre = leftParts[3] ?? '';
-  const rightPre = rightParts[3] ?? '';
+  const leftPre = leftParts[3];
+  const rightPre = rightParts[3];
   if (!leftPre && rightPre) return 1;
   if (leftPre && !rightPre) return -1;
   return leftPre.localeCompare(rightPre);
@@ -594,7 +596,7 @@ function longNumber(value: unknown): number {
   return result;
 }
 
-function reportProviderDiagnostics(value: unknown, source: string): void {
+export function reportProviderDiagnostics(value: unknown, source: string): void {
   if (!Array.isArray(value)) return;
   for (const item of value) {
     const diagnostic = asRecord(item, 'Provider returned an invalid diagnostic.');
@@ -606,7 +608,7 @@ function reportProviderDiagnostics(value: unknown, source: string): void {
   }
 }
 
-function hasProviderErrors(value: unknown): boolean {
+export function hasProviderErrors(value: unknown): boolean {
   return Array.isArray(value) && value.some((item) => {
     if (typeof item !== 'object' || item === null) return true;
     const severity = (item as Record<string, unknown>).severity;

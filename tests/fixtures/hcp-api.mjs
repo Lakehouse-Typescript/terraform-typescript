@@ -19,7 +19,7 @@ export function fixtureFetch(read, save) {
       if (path.startsWith('/configuration/')) {
         const version = state.configurationVersions?.[path.split('/').at(-1)];
         if (method !== 'PUT' || !version || !(options.body instanceof Blob)) return reply(undefined, 400);
-        version.status = 'uploaded';
+        version.status = state.failConfigurationProcessing ? 'errored' : 'uploaded';
         version.size = options.body.size;
         return reply(undefined, 200);
       }
@@ -126,9 +126,10 @@ export function fixtureFetch(read, save) {
       }
       if (method === 'GET') {
         const confirmable = ['policy_checked', 'planned_and_saved'].includes(run.status);
-        return reply({ data: { id: run.id, type: 'runs', attributes: { status: run.status, 'has-changes': run.changed,
+        return reply({ data: { id: run.id, type: 'runs', attributes: { ...(!state.omitRunStatus ? { status: run.status } : {}), 'has-changes': run.changed,
           'is-destroy': run.attributes['is-destroy'], 'refresh-only': run.attributes['refresh-only'],
-          actions: { 'is-confirmable': confirmable, 'is-discardable': confirmable, 'is-cancelable': run.status === 'pending' } },
+          actions: state.invalidRunActions ? [] : { 'is-confirmable': confirmable, 'is-discardable': confirmable,
+            'is-cancelable': run.status === 'pending' } },
           relationships: { workspace: { data: { id: run.workspace, type: 'workspaces' } },
             plan: { data: state.omitRunPlan ? null : { id: 'plan-' + run.id, type: 'plans' } },
             apply: { data: run.status === 'applied' ? { id: 'apply-' + run.id, type: 'applies' } : null } } } });
@@ -140,12 +141,12 @@ export function fixtureFetch(read, save) {
         save(state);
         return new Response(null, { status: 307, headers: { location: 'https://storage.example.test/plans/' + parts[1] } });
       }
-      return reply({ data: { id: parts[1], type: 'plans', attributes: {
+      return reply({ data: { id: parts[1], type: 'plans', attributes: state.omitLogUrl ? {} : {
         'log-read-url': 'https://storage.example.test/logs/plan/' + parts[1],
       } } });
     }
     if (parts[0] === 'applies' && parts[1] && method === 'GET') {
-      return reply({ data: { id: parts[1], type: 'applies', attributes: {
+      return reply({ data: { id: parts[1], type: 'applies', attributes: state.omitLogUrl ? {} : {
         'log-read-url': 'https://storage.example.test/logs/apply/' + parts[1],
       } } });
     }
@@ -155,7 +156,8 @@ export function fixtureFetch(read, save) {
       if (!item) return reply(undefined, 404);
       if (parts[2] === 'configuration-versions' && method === 'POST') {
         const id = 'cv-' + String(Object.keys(state.configurationVersions ?? {}).length + 1);
-        const version = { status: 'pending', 'upload-url': 'https://storage.example.test/configuration/' + id };
+        const version = { status: 'pending', ...(!state.omitConfigurationUploadUrl
+          ? { 'upload-url': 'https://storage.example.test/configuration/' + id } : {}) };
         (state.configurationVersions ??= {})[id] = version;
         return reply({ data: { id, type: 'configuration-versions', attributes: version } }, 201);
       }

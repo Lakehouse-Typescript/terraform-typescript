@@ -52,13 +52,7 @@ export async function stacksInitCommand(
             }
           }
         }
-        const os = platform() === 'win32' ? 'windows' : platform();
-        const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
-        const platforms = [...new Map([
-          { os: 'linux', architecture: 'amd64' },
-          { os: 'linux', architecture: 'arm64' },
-          { os, architecture },
-        ].map((target) => [target.os + '_' + target.architecture, target])).values()];
+        const platforms = stackProviderPlatforms(platform(), arch());
         await lockProviderRequirements(providers.requirements, {
           directory, launchDirectory, platforms, upgrade, installPackages: true,
         });
@@ -91,6 +85,16 @@ export async function stacksInitCommand(
       initialization: { has_errors: !success, has_warnings: warnings, success }, type: 'initialization_summary' }) + '\n');
   } else output.stdout(message + '\n');
   return success ? 0 : 1;
+}
+
+export function stackProviderPlatforms(hostPlatform: string, hostArchitecture: string): readonly { os: string; architecture: string }[] {
+  const os = hostPlatform === 'win32' ? 'windows' : hostPlatform;
+  const architecture = hostArchitecture === 'x64' ? 'amd64' : hostArchitecture === 'ia32' ? '386' : hostArchitecture;
+  return [...new Map([
+    { os: 'linux', architecture: 'amd64' },
+    { os: 'linux', architecture: 'arm64' },
+    { os, architecture },
+  ].map((target) => [target.os + '_' + target.architecture, target])).values()];
 }
 
 function event(output: StackLockOutput, type: string, message: string): void {

@@ -36,7 +36,8 @@ export async function versionCommand(args: readonly string[]): Promise<number> {
   } catch {
     selections = new Map();
   }
-  const providers = Object.fromEntries([...selections].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+  const providers = Object.fromEntries([...selections.keys()].sort()
+    .map((name): [string, string] => [name, selections.get(name)!]));
   const targetPlatform = terraformPlatform();
   if (json) {
     process.stdout.write(JSON.stringify({

@@ -62,6 +62,18 @@ test('normalizes provider diagnostics and maps attribute ranges to module source
   assert.equal(diagnostics[3].summary, 'Provider diagnostic');
   assert.equal(diagnostics[3].severity, 'error');
   assert.equal(diagnostics[4].summary, 'Provider "example/example" returned an invalid diagnostic.');
+
+  const fallback = providerDiagnostics([{
+    severity: 3,
+    summary: 4,
+    detail: '',
+    attribute: { steps: [{ attributeName: 'name' }] },
+  }], 'example/example', block, module);
+  assert.equal(fallback[0].severity, 'error');
+  assert.equal(fallback[0].summary, 'Provider diagnostic');
+  assert.equal(fallback[0].detail, undefined);
+  assert.equal(fallback[0].range.start.line, 2);
+  assert.equal(providerDiagnostics([{ severity: 2, summary: 'Without source map' }], 'example/example', block)[0].range, undefined);
 });
 
 test('collects source text for configuration files that provide it', (t) => {

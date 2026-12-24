@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readDynamicAttribute } from '../dist/state/terraform-data.js';
+import { readDynamicAttribute, writeFields } from '../dist/state/terraform-data.js';
 import { parseHclJson } from '../dist/hcl/json.js';
 import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
+import { stringType, unknownValue } from '../dist/runtime/value.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -95,6 +96,10 @@ test('reads older untyped dynamic state attributes after invalid type metadata',
   const value = readDynamicAttribute(parsed.value);
   assert.equal(value.state, 'known');
   assert.equal(value.type.kind, 'object');
+});
+
+test('writes unknown dynamic terraform data fields as null', () => {
+  assert.equal(writeFields(new Map([['input', unknownValue(stringType)]]), new Set(['input']), false), '{"input":null}');
 });
 
 test('store plans match Terraform for updates, replacements and sensitivity changes', { skip: !reference }, (t) => {

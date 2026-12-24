@@ -156,7 +156,7 @@ export async function testCommand(args: readonly string[] = []): Promise<number>
   return failed + errored === 0 ? 0 : 1;
 }
 
-function parseTestJson(source: string, filename: string): ReturnType<typeof parseHcl> {
+export function parseTestJson(source: string, filename: string): ReturnType<typeof parseHcl> {
   const json = parseHclJson(source, filename);
   const decoded = decodeJsonTestFile(json.value, filename);
   return {
@@ -165,7 +165,7 @@ function parseTestJson(source: string, filename: string): ReturnType<typeof pars
   };
 }
 
-function parseTestOptions(args: readonly string[]): TestOptions {
+export function parseTestOptions(args: readonly string[]): TestOptions {
   let directory = process.cwd();
   let testDirectory = 'tests';
   let verbose = false;
@@ -484,7 +484,7 @@ async function runTestFile(
   return { passed, failed, errored, skipped };
 }
 
-function checkTestFailures(run: Block, plan?: ExecutionPlan, failure?: string): string[] {
+export function checkTestFailures(run: Block, plan?: ExecutionPlan, failure?: string): string[] {
   const expected = new Set(expectedFailureForRun(run));
   if (failure) {
     const matched = matchingExpectedFailure(failure, [...expected]);
@@ -497,7 +497,7 @@ function checkTestFailures(run: Block, plan?: ExecutionPlan, failure?: string): 
   return messages;
 }
 
-function typedTestVariables(
+export function typedTestVariables(
   values: ReadonlyMap<string, TerraformValue>,
   declarations: readonly Block[],
 ): Map<string, TerraformValue> {
@@ -527,7 +527,7 @@ function assignVariables(
   }
 }
 
-function parseTestProviderMappings(run: Block): readonly TestProviderMapping[] | undefined {
+export function parseTestProviderMappings(run: Block): readonly TestProviderMapping[] | undefined {
   const attribute = findAttribute(run, 'providers');
   if (!attribute) return undefined;
   if (attribute.value.kind !== 'object') {
@@ -546,7 +546,7 @@ function parseTestProviderMappings(run: Block): readonly TestProviderMapping[] |
   return mappings;
 }
 
-function parseTestPlanOptions(
+export function parseTestPlanOptions(
   run: Block,
   context: EvaluationContext,
 ): {
@@ -595,7 +595,7 @@ function parseTestPlanOptions(
   return { refreshOnly, refresh, replaceAddresses, targets };
 }
 
-function testResourceAddress(expression: Expression, option: string): string {
+export function testResourceAddress(expression: Expression, option: string): string {
   const address = testAddressString(expression, option);
   try {
     const normalized = normalizeStateAddress(address);
@@ -608,7 +608,7 @@ function testResourceAddress(expression: Expression, option: string): string {
   }
 }
 
-function testAddressString(expression: Expression, option: string): string {
+export function testAddressString(expression: Expression, option: string): string {
   if (expression.kind === 'group') return testAddressString(expression.expression, option);
   if (expression.kind !== 'traversal') {
     throw new Error(`Each plan_options ${option} entry must be a resource address reference.`);
@@ -635,7 +635,7 @@ function testAddressString(expression: Expression, option: string): string {
   return address;
 }
 
-function providerConfigurationReference(expression: Expression, role: string): ProviderConfigurationReference {
+export function providerConfigurationReference(expression: Expression, role: string): ProviderConfigurationReference {
   if (expression.kind === 'variable') return { localName: expression.name };
   if (expression.kind === 'traversal') {
     if (expression.steps.some((step) => step.kind !== 'attribute') || expression.steps.length > 1) {
@@ -658,11 +658,11 @@ function providerConfigurationReference(expression: Expression, role: string): P
   throw new Error(`The ${role} is not a provider configuration reference.`);
 }
 
-function providerConfigurationKey(reference: ProviderConfigurationReference): string {
+export function providerConfigurationKey(reference: ProviderConfigurationReference): string {
   return `${reference.localName}.${reference.alias ?? ''}`;
 }
 
-async function parseMockProviders(
+export async function parseMockProviders(
   items: readonly BodyItem[],
   context: EvaluationContext,
   directory: string,
@@ -708,7 +708,7 @@ async function parseMockProviders(
   return providers;
 }
 
-function readMockDefaults(block: Block, context: EvaluationContext): ReadonlyMap<string, TerraformValue> {
+export function readMockDefaults(block: Block, context: EvaluationContext): ReadonlyMap<string, TerraformValue> {
   const attribute = findAttribute(block, 'defaults');
   if (!attribute) return new Map();
   const value = evaluateExpression(attribute.value, context);
@@ -718,7 +718,7 @@ function readMockDefaults(block: Block, context: EvaluationContext): ReadonlyMap
   return new Map(value.value as ReadonlyMap<string, TerraformValue>);
 }
 
-function readMockOverrideDuring(block: Block, fallback: MockOverrideDuring): MockOverrideDuring {
+export function readMockOverrideDuring(block: Block, fallback: MockOverrideDuring): MockOverrideDuring {
   const attribute = findAttribute(block, 'override_during');
   if (!attribute) return fallback;
   const value = attribute.value.kind === 'variable' ? attribute.value.name : undefined;
@@ -728,14 +728,14 @@ function readMockOverrideDuring(block: Block, fallback: MockOverrideDuring): Moc
   return value;
 }
 
-function runEvaluationContext(
+export function runEvaluationContext(
   variables: ReadonlyMap<string, TerraformValue>,
   previousRuns: ReadonlyMap<string, TerraformValue>,
 ): EvaluationContext {
   return { scope: { var: objectValue(variables), run: objectValue(previousRuns) } };
 }
 
-function planScope(plan: ExecutionPlan, previousRuns: ReadonlyMap<string, TerraformValue>): Record<string, TerraformValue> {
+export function planScope(plan: ExecutionPlan, previousRuns: ReadonlyMap<string, TerraformValue>): Record<string, TerraformValue> {
   if (!plan.provider_outputs?.scope) throw new Error('The plan did not include an expression scope for test assertions.');
   const decoded = decodeDynamicValue({ msgpack: Buffer.from(plan.provider_outputs.scope, 'base64') }, dynamicType);
   if (decoded.state !== 'known' || decoded.type.kind !== 'object') {
@@ -746,7 +746,7 @@ function planScope(plan: ExecutionPlan, previousRuns: ReadonlyMap<string, Terraf
   return scope;
 }
 
-function testOutputs(plan: ExecutionPlan, scope: Record<string, TerraformValue>): Map<string, TerraformValue> {
+export function testOutputs(plan: ExecutionPlan, scope: Record<string, TerraformValue>): Map<string, TerraformValue> {
   let values: Map<string, TerraformValue>;
   if (plan.planned_outputs) {
     values = new Map(plan.planned_outputs.map((output) => {
@@ -766,7 +766,7 @@ function testOutputs(plan: ExecutionPlan, scope: Record<string, TerraformValue>)
   return values;
 }
 
-function assertRun(run: Block, context: EvaluationContext): Diagnostic[] {
+export function assertRun(run: Block, context: EvaluationContext): Diagnostic[] {
   const failures: Diagnostic[] = [];
   const blocks = run.body.items.filter((item): item is Block => item.kind === 'block' && item.type === 'assert');
   for (const [index, block] of blocks.entries()) {
@@ -797,7 +797,7 @@ function findAttribute(block: Block, name: string): Attribute | undefined {
   return block.body.items.find((item): item is Attribute => item.kind === 'attribute' && item.name === name);
 }
 
-function matchesFilter(root: string, filename: string, filters: readonly string[]): boolean {
+export function matchesFilter(root: string, filename: string, filters: readonly string[]): boolean {
   if (filters.length === 0) return true;
   const path = relativeName(root, filename);
   return filters.some((filter) => {
@@ -814,7 +814,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function testErrorDiagnostic(error: unknown): Diagnostic {
+export function testErrorDiagnostic(error: unknown): Diagnostic {
   if (error instanceof PlanningError && error.diagnostics?.length) return error.diagnostics[0]!;
   const range = error instanceof PlanningError ? error.source?.range
     : error instanceof EvaluationError ? error.range : undefined;

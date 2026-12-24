@@ -67,8 +67,8 @@ export function applyImpliedCountMoves(
     if (count && [...existing].some((address) => address.startsWith(`${base}[`))) continue;
     const moved = moveStateAddress(current, from, to, { allowMixedInstanceModes: true });
     const parsed = parseStateFile(moved.source);
-    if (!parsed.state || parsed.diagnostics.length) throw new PlanningError('Implied count move produced invalid state.', block);
-    current = parsed.state;
+    if (parsed.diagnostics.length) throw new PlanningError('Implied count move produced invalid state.', block);
+    current = parsed.state!;
     source = moved.source;
     addresses.push(...moved.moves);
     for (const move of moved.moves) {
@@ -235,10 +235,10 @@ export function applyMovedBlocks(
         sourceInstanceOnly: isInstanceMove(from, to),
       });
       const parsed = parseStateFile(result.source);
-      if (parsed.diagnostics.length > 0 || !parsed.state) {
+      if (parsed.diagnostics.length > 0) {
         throw new PlanningError(`Moved state for ${JSON.stringify(from)} is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`, block);
       }
-      state = parsed.state;
+      state = parsed.state!;
       source = result.source;
       movedAddresses.push(...result.moves);
       movedInPass = true;
@@ -285,10 +285,10 @@ export function applyModuleMovedBlocks(
       const result = moveStateModuleAddress(state, move.from, move.to, true);
       if (!result) continue;
       const parsed = parseStateFile(result.source);
-      if (parsed.diagnostics.length || !parsed.state) {
+      if (parsed.diagnostics.length) {
         throw new PlanningError('Moved module state is invalid.', move.block);
       }
-      state = parsed.state;
+      state = parsed.state!;
       source = result.source;
       addresses.push(...result.moves);
       moved = true;

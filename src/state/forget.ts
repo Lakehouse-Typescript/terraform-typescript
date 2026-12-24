@@ -36,12 +36,9 @@ export function forgetStateAddresses(state: StateFileV4, requestedAddresses: rea
 }
 
 function replaceJsonProperty(object: JsonObject, name: string, value: JsonValue): JsonObject {
-  let found = false;
   const properties = object.properties.map((property) => {
     if (property.key !== name) return property;
-    found = true;
     return { ...property, value };
   });
-  if (!found) properties.push({ key: name, value, range: object.range });
   return { ...object, properties };
 }

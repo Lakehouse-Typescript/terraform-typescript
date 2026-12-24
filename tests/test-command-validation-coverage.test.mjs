@@ -171,6 +171,28 @@ test('test command reports per-file parse errors in text and JSON output', (t) =
   assert.match(json.stdout, /Expected '\}' to close JSON object/u);
 });
 
+test('test command parses valid JSON files in JSON mode and reports setup errors as JSON events', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-test-json-events-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, 'tests'));
+  writeFileSync(join(directory, 'main.tf'), 'terraform {}\n');
+
+  writeFileSync(join(directory, 'tests', 'valid.tftest.json'), JSON.stringify({ run: { valid: { command: 'plan' } } }));
+  const valid = spawnSync(process.execPath, [cli, 'test', '-json'], { cwd: directory, encoding: 'utf8' });
+  assert.ifError(valid.error);
+  assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+  const validEvents = valid.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(validEvents.some((event) => event.test_abstract?.['tests/valid.tftest.json']?.includes('valid')));
+  assert.equal(validEvents.at(-1).test_summary.status, 'pass');
+
+  writeFileSync(join(directory, 'tests', 'broken.tftest.hcl'), 'run "broken" { module { source = "./missing-module" } }\n');
+  const broken = spawnSync(process.execPath, [cli, 'test', '-json'], { cwd: directory, encoding: 'utf8' });
+  assert.ifError(broken.error);
+  assert.equal(broken.status, 1, broken.stdout + broken.stderr);
+  const brokenEvents = broken.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(brokenEvents.some((event) => event.type === 'diagnostic' && event.diagnostic.severity === 'error'));
+});
+
 test('test command reports selected workspace read errors in text and JSON output', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-test-workspace-error-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -185,4 +207,11 @@ test('test command reports selected workspace read errors in text and JSON outpu
     assert.equal(result.status, 1);
     assert.match(result.stdout + result.stderr, /Error reading the selected workspace/u);
   }
+});
+
+test('test command rejects unsupported options before loading a workspace', () => {
+  const result = spawnSync(process.execPath, [cli, 'test', '-not-supported'], { cwd: process.cwd(), encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Option "-not-supported" is not supported yet/u);
 });

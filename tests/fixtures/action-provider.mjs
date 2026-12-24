@@ -3,7 +3,7 @@ import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { decode } from '@msgpack/msgpack';
+import { decode, encode } from '@msgpack/msgpack';
 import forge from 'node-forge';
 
 const proto = fileURLToPath(new URL('../../proto/tfplugin6.proto', import.meta.url));
@@ -11,6 +11,7 @@ const definition = protoLoader.loadSync(proto, { keepCase: true });
 const service = grpc.loadPackageDefinition(definition).tfplugin6.Provider.service;
 const attribute = (name, flags, type = '"string"') => ({ name, type: Buffer.from(type), ...flags });
 const value = (dynamic) => dynamic?.msgpack?.length ? decode(dynamic.msgpack) : null;
+const packed = (dynamic) => ({ msgpack: Buffer.from(encode(dynamic)) });
 let providerToken = '';
 const actionSchema = {
   schema: {
@@ -31,12 +32,22 @@ server.addService(service, {
       example_record: actionSchema,
       test_record: actionSchema,
     },
+    data_source_schemas: { example_lookup: { block: { attributes: [
+      attribute('id', { computed: true }), attribute('name', { required: true }),
+    ] } } },
   }),
   GetResourceIdentitySchemas: (_call, done) => done(null, {}),
   ValidateProviderConfig: (_call, done) => done(null, {}),
   ConfigureProvider: (call, done) => {
     providerToken = String(value(call.request.config)?.token ?? '');
     done(null, {});
+  },
+  ValidateDataResourceConfig: (_call, done) => done(null, {}),
+  ReadDataSource: (call, done) => {
+    const config = value(call.request.config);
+    const trace = process.env.TERRAFORM_EPHEMERAL_EVENTS;
+    if (trace) appendFileSync(trace, JSON.stringify({ type: 'data-read', name: config?.name }) + '\n');
+    done(null, { state: packed({ id: `id-${config?.name ?? ''}`, name: config?.name ?? '' }) });
   },
   ValidateActionConfig: (_call, done) => done(null, {}),
   PlanAction: (_call, done) => done(null, {}),

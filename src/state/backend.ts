@@ -26,82 +26,54 @@ import { acquireHcpStateLock, ensureHcpWorkspace, forceUnlockHcpState, hcpStateD
 
 export async function readStateLocation(location: LocalStateLocation) {
   if (location.inmem) {
-    const source = readInmemState(location.inmem);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: true, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, readInmemState(location.inmem), true);
   }
   if (location.cos) {
-    const source = await readCosState(location.cos);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readCosState(location.cos));
   }
   if (location.oss) {
-    const source = await readOssState(location.oss);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readOssState(location.oss));
   }
   if (location.oci) {
-    const source = await readOciState(location.oci);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readOciState(location.oci));
   }
   if (location.kubernetes) {
-    const source = await readKubernetesState(location.kubernetes);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readKubernetesState(location.kubernetes));
   }
   if (location.consul) {
-    const source = await readConsulState(location.consul);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readConsulState(location.consul));
   }
   if (location.pg) {
-    const source = await readPgState(location.pg);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readPgState(location.pg));
   }
   if (location.hcp) {
-    const source = await readHcpState(location.hcp);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readHcpState(location.hcp));
   }
   if (location.s3) return readS3Location(location);
   if (location.gcs) return readGcsLocation(location);
   if (location.azure) {
-    const source = await readAzureState(location.azure);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readAzureState(location.azure));
   }
   if (location.http) {
-    const source = await readHttpState(location.http);
-    const actual = source ?? emptyStateSource();
-    const parsed = parseStateFile(actual, location.filename);
-    return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+    return parseRemoteState(location, await readHttpState(location.http));
   }
   return readStateFile(location.filename);
 }
 
 async function readS3Location(location: LocalStateLocation) {
   const source = await readS3State(location.s3!);
-  const actual = source ?? emptyStateSource();
-  const parsed = parseStateFile(actual, location.filename);
-  return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+  return parseRemoteState(location, source);
 }
 
 async function readGcsLocation(location: LocalStateLocation) {
   const source = await readGcsState(location.gcs!);
+  return parseRemoteState(location, source);
+}
+
+function parseRemoteState(location: LocalStateLocation, source: string | undefined, found = source !== undefined) {
   const actual = source ?? emptyStateSource();
   const parsed = parseStateFile(actual, location.filename);
-  return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found: source !== undefined, diagnostics: parsed.diagnostics };
+  return { ...(parsed.state ? { state: parsed.state } : {}), source: actual, found, diagnostics: parsed.diagnostics };
 }
 
 export async function writeStateLocation(
@@ -277,36 +249,26 @@ export async function initializeStateLocation(location: LocalStateLocation): Pro
     return;
   }
   if (location.gcs) {
-    const source = await readGcsState(location.gcs);
-    if (source !== undefined) return;
-    const release = await acquireStateLocationLock(location, 0, 'init');
-    try {
-      const current = await readGcsState(location.gcs);
-      if (current === undefined) await writeGcsState(location.gcs, emptyStateSource(randomUUID()));
-    } finally {
-      await release();
-    }
+    await initializeRemoteStateLocation(location, () => readGcsState(location.gcs!), (source) => writeGcsState(location.gcs!, source));
     return;
   }
   if (location.azure) {
-    if (await readAzureState(location.azure) !== undefined) return;
-    const release = await acquireStateLocationLock(location, 0, 'init');
-    try {
-      if (await readAzureState(location.azure) === undefined) {
-        await writeAzureState(location.azure, emptyStateSource(randomUUID()));
-      }
-    } finally {
-      await release();
-    }
+    await initializeRemoteStateLocation(location, () => readAzureState(location.azure!), (source) => writeAzureState(location.azure!, source));
     return;
   }
   if (!location.s3) return;
-  const source = await readS3State(location.s3);
-  if (source !== undefined) return;
+  await initializeRemoteStateLocation(location, () => readS3State(location.s3!), (source) => writeS3State(location.s3!, source));
+}
+
+async function initializeRemoteStateLocation(
+  location: LocalStateLocation,
+  readState: () => Promise<string | undefined>,
+  writeState: (source: string) => Promise<void>,
+): Promise<void> {
+  if (await readState() !== undefined) return;
   const release = await acquireStateLocationLock(location, 0, 'init');
   try {
-    const current = await readS3State(location.s3);
-    if (current === undefined) await writeS3State(location.s3, emptyStateSource(randomUUID()));
+    if (await readState() === undefined) await writeState(emptyStateSource(randomUUID()));
   } finally {
     await release();
   }

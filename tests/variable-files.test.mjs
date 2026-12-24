@@ -43,6 +43,12 @@ test('rejects duplicate properties nested inside JSON variable arrays', async (t
   await assert.rejects(loadVariableFile(join(directory, 'nested.tfvars.json')), /JSON property "name" is defined more than once/);
 });
 
+test('accepts arrays while checking nested JSON variable properties', async (t) => {
+  const directory = fixture(t, { 'nested.tfvars.json': '{"values":[{"name":"first"}, 2]}' });
+  const variables = await loadVariableFile(join(directory, 'nested.tfvars.json'));
+  assert.equal(variables.get('values')?.type.kind, 'tuple');
+});
+
 test('apply uses the same default-file precedence', (t) => {
   const directory = fixture(t, {
     'main.tf': 'variable "example" { type = string }\noutput "result" { value = var.example }\n',

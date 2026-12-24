@@ -75,6 +75,8 @@ import { planValuePath } from './terraform-plan-path.js';
 import { withSensitivePath } from '../runtime/value.js';
 import { identityBytes, identityEnvelope, readIdentityEnvelope, stateIdentityJson, stateIdentityValue } from './provider-identity.js';
 import { resourceScopeReferences, selectResourceScope } from './resource-scope.js';
+import { throwProviderDiagnostics } from './provider-diagnostics.js';
+import { bytes, dynamicMessage, hasDeferredResult } from './provider-protocol-values.js';
 
 const BUILTIN_RESOURCE_TYPES = new Set(['terraform_data']);
 
@@ -675,10 +677,10 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
             sourceInstanceOnly: isInstanceMove(migration.from, migration.to),
           });
           const parsed = parseStateFile(moved.source);
-          if (parsed.diagnostics.length > 0 || !parsed.state) {
+          if (parsed.diagnostics.length > 0) {
             throw new PlanningError(`Moved state is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`, migration.block);
           }
-          planningState = parsed.state;
+          planningState = parsed.state!;
           providerMovedStateSource = moved.source;
           providerMovedAddresses.push(...moved.moves);
           pending.splice(index, 1);
@@ -709,10 +711,10 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
             { sourceInstanceOnly: isInstanceMove(migration.from, migration.to) },
           );
           const parsed = parseStateFile(moved.source);
-          if (parsed.diagnostics.length || !parsed.state) {
+          if (parsed.diagnostics.length) {
             throw new PlanningError('Migrated null_resource state is invalid.', migration.block);
           }
-          planningState = parsed.state;
+          planningState = parsed.state!;
           providerMovedStateSource = moved.source;
           providerMovedAddresses.push(...moved.moves);
           pending.splice(index, 1);
@@ -811,10 +813,10 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
             { sourceInstanceOnly: true },
           );
           const parsed = parseStateFile(movedEntry.source);
-          if (parsed.diagnostics.length > 0 || !parsed.state) {
+          if (parsed.diagnostics.length > 0) {
             throw new PlanningError(`Migrated state for ${JSON.stringify(currentEntry.address)} is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`, migration.block);
           }
-          planningState = parsed.state;
+          planningState = parsed.state!;
           providerMovedStateSource = movedEntry.source;
           moved.push(...movedEntry.moves);
         }
@@ -1039,7 +1041,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                   instanceValues.set(providerInstanceKeyId(expanded.key), { ...(expanded.key ? { key: expanded.key } : {}), value });
                   if (replay.deferred) dataReads.push(instanceData.fullAddress);
                   const operation = createProviderDataOperation(instanceData, runtime, instanceScope,
-                    replay.deferred ? undefined : Buffer.from(encodeDynamicValue(value, dataSchema.valueType).msgpack ?? []).toString('base64'),
+                    replay.deferred ? undefined : Buffer.from(encodeDynamicValue(value, dataSchema.valueType).msgpack!).toString('base64'),
                     options.moduleAddress);
                   providerDataOperations.push({ ...operation,
                     ...(replay.deferred && !checkDataOwners.has(data.address)
@@ -1059,7 +1061,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                     instanceData,
                     runtime,
                     instanceScope,
-                    Buffer.from(dynamicMessage(encodeDynamicValue(cachedValue, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack ?? []).toString('base64'),
+                    Buffer.from(dynamicMessage(encodeDynamicValue(cachedValue, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack!).toString('base64'),
                     options.moduleAddress,
                     options.testOverrides,
                   );
@@ -1112,7 +1114,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                           instanceData,
                           runtime,
                           instanceScope,
-                          Buffer.from(dynamicMessage(encodeDynamicValue(value, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack ?? []).toString('base64'),
+                          Buffer.from(dynamicMessage(encodeDynamicValue(value, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack!).toString('base64'),
                           options.moduleAddress,
                           options.testOverrides,
                         );
@@ -1144,7 +1146,7 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                           instanceData,
                           runtime,
                           instanceScope,
-                          Buffer.from(dynamicMessage(encodeDynamicValue(value, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack ?? []).toString('base64'),
+                          Buffer.from(dynamicMessage(encodeDynamicValue(value, dataSchema.valueType), 'Planned data source value is unavailable.').msgpack!).toString('base64'),
                           options.moduleAddress,
                           options.testOverrides,
                         );
@@ -1369,9 +1371,9 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
                   ...conditionScopeMetadata(instanceScope),
                   schema_version: resourceSchema.version,
                   ...providerConfigPlanFields(runtime),
-                  resource_config: Buffer.from(dynamicMessage(encodeDynamicValue(stripEphemeralValues(configValue), resourceSchema.valueType), 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
-                  prior_state: Buffer.from(dynamicMessage(encodeDynamicValue(storedPrior.value ?? prior.value, resourceSchema.valueType), 'Stored prior state is unavailable.').msgpack ?? []).toString('base64'),
-                  planned_state: Buffer.from(dynamicMessage(refreshedWire, 'Refreshed state is unavailable.').msgpack ?? []).toString('base64'),
+                  resource_config: Buffer.from(dynamicMessage(encodeDynamicValue(stripEphemeralValues(configValue), resourceSchema.valueType), 'Resource config is unavailable.').msgpack!).toString('base64'),
+                  prior_state: Buffer.from(dynamicMessage(encodeDynamicValue(storedPrior.value ?? prior.value, resourceSchema.valueType), 'Stored prior state is unavailable.').msgpack!).toString('base64'),
+                  planned_state: Buffer.from(dynamicMessage(refreshedWire, 'Refreshed state is unavailable.').msgpack!).toString('base64'),
                   sensitive_paths: serializedSensitiveAttributePaths(prior.value),
                   prior_private: storedPrior.privateState.toString('base64'),
                   planned_private: prior.privateState.toString('base64'),
@@ -1427,9 +1429,9 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
               ...conditionScopeMetadata(instanceScope),
               schema_version: resourceSchema.version,
               ...providerConfigPlanFields(runtime),
-              resource_config: Buffer.from(dynamicMessage(encodeDynamicValue(stripEphemeralValues(configValue), resourceSchema.valueType), 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
-              prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack ?? []).toString('base64'),
-              planned_state: Buffer.from(dynamicMessage(plannedWire, 'Planned resource state is unavailable.').msgpack ?? []).toString('base64'),
+              resource_config: Buffer.from(dynamicMessage(encodeDynamicValue(stripEphemeralValues(configValue), resourceSchema.valueType), 'Resource config is unavailable.').msgpack!).toString('base64'),
+              prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack!).toString('base64'),
+              planned_state: Buffer.from(dynamicMessage(plannedWire, 'Planned resource state is unavailable.').msgpack!).toString('base64'),
               sensitive_paths: serializedSensitiveAttributePaths(plannedValue),
               prior_private: prior?.privateState.toString('base64') ?? '',
               planned_private: plannedPrivate.toString('base64'),
@@ -1669,12 +1671,12 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
           ...(deposedKey ? { deposed_key: deposedKey } : resourceProvisionerContext ?? {}),
           schema_version: resourceSchema.version,
           ...providerConfigPlanFields(runtime),
-          resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
+          resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack!).toString('base64'),
           prior_state: Buffer.from(dynamicMessage(
             storedPrior.value ? encodeDynamicValue(storedPrior.value, resourceSchema.valueType) : nullWire,
             'Stored prior state is unavailable.',
-          ).msgpack ?? []).toString('base64'),
-          planned_state: Buffer.from(dynamicMessage(nullWire, 'Null planned state is unavailable.').msgpack ?? []).toString('base64'),
+          ).msgpack!).toString('base64'),
+          planned_state: Buffer.from(dynamicMessage(nullWire, 'Null planned state is unavailable.').msgpack!).toString('base64'),
           prior_private: storedPrior.privateState.toString('base64'),
           planned_private: '',
           ...(testMock ? { test_mock: testMock } : {}),
@@ -1704,9 +1706,9 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
           ...(deposedKey ? { deposed_key: deposedKey } : resourceProvisionerContext ?? {}),
           schema_version: resourceSchema.version,
           ...providerConfigPlanFields(runtime),
-          resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
-          prior_state: Buffer.from(dynamicMessage(encodeDynamicValue(prior.value, resourceSchema.valueType), 'Prior resource state is unavailable.').msgpack ?? []).toString('base64'),
-          planned_state: Buffer.from(dynamicMessage(nullWire, 'Null planned state is unavailable.').msgpack ?? []).toString('base64'),
+          resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack!).toString('base64'),
+          prior_state: Buffer.from(dynamicMessage(encodeDynamicValue(prior.value, resourceSchema.valueType), 'Prior resource state is unavailable.').msgpack!).toString('base64'),
+          planned_state: Buffer.from(dynamicMessage(nullWire, 'Null planned state is unavailable.').msgpack!).toString('base64'),
           prior_private: prior.privateState.toString('base64'),
           planned_private: '',
           test_mock: testMock,
@@ -1760,9 +1762,9 @@ export async function buildProviderExecutionPlanWithOutputs(options: ProviderPla
         ...(deposedKey ? { deposed_key: deposedKey } : resourceProvisionerContext ?? {}),
         schema_version: resourceSchema.version,
         ...providerConfigPlanFields(runtime),
-        resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
-        prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack ?? []).toString('base64'),
-        planned_state: Buffer.from(dynamicMessage(plannedWire, 'Planned resource state is unavailable.').msgpack ?? []).toString('base64'),
+        resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack!).toString('base64'),
+        prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack!).toString('base64'),
+        planned_state: Buffer.from(dynamicMessage(plannedWire, 'Planned resource state is unavailable.').msgpack!).toString('base64'),
         prior_private: prior.privateState.toString('base64'),
         planned_private: bytes(response.planned_private).toString('base64'),
         ...providerIdentityFields(runtime.schema.resourceIdentities.get(stateEntry.resource.type), prior.identity),
@@ -2265,7 +2267,6 @@ async function readPlannedData<T extends TerraformValue | undefined>(
 function snapshotPlanOutputs(outputs: ReadonlyMap<string, OutputResult>): readonly PlanOutputSnapshot[] {
   return [...outputs].sort(([left], [right]) => left.localeCompare(right)).map(([name, output]) => {
     const encoded = encodeDynamicValue(output.value, output.value.type);
-    if (!encoded.msgpack?.length) throw new Error(`Planned output ${JSON.stringify(name)} could not be serialized.`);
     return {
       name,
       type: JSON.stringify(terraformTypeToConstraintJson(output.value.type)),
@@ -2369,7 +2370,7 @@ export function selectProvider(block: Block, resourceType: string, requirements:
   return { localName: localName!, ...(alias ? { alias } : {}) };
 }
 
-function orderProviderResources(
+export function orderProviderResources(
   resources: readonly ResourceConfiguration[],
   dataSources: readonly DataConfiguration[],
   locals: ReadonlyMap<string, Expression>,
@@ -2419,7 +2420,7 @@ function orderProviderResources(
   const pending = new Set(resources.map((resource) => resource.address));
   const ordered: ResourceConfiguration[] = [];
   while (pending.size > 0) {
-    const ready = [...pending].filter((address) => [...(dependencies.get(address) ?? [])].every((dependency) => !pending.has(dependency)));
+    const ready = [...pending].filter((address) => [...dependencies.get(address)!].every((dependency) => !pending.has(dependency)));
     if (ready.length === 0) throw new Error(`Provider resource dependency cycle includes ${JSON.stringify([...pending][0])}.`);
     for (const address of ready) {
       pending.delete(address);
@@ -2428,11 +2429,11 @@ function orderProviderResources(
   }
   return ordered.map((resource) => ({
     ...resource,
-    dependencies: [...(dependencies.get(resource.address) ?? [])].sort(),
+    dependencies: [...dependencies.get(resource.address)!].sort(),
   }));
 }
 
-function orderProviderDataSources(
+export function orderProviderDataSources(
   dataSources: readonly DataConfiguration[],
   resources: readonly ResourceConfiguration[],
   state: StateFileV4,
@@ -2477,19 +2478,19 @@ function orderProviderDataSources(
   const pending = new Set(dataSources.map((data) => data.address));
   const ordered: DataConfiguration[] = [];
   while (pending.size > 0) {
-    const ready = [...pending].filter((address) => [...(dependencies.get(address) ?? [])]
+    const ready = [...pending].filter((address) => [...dependencies.get(address)!]
       .filter((dependency) => dependency.startsWith('data.'))
       .every((dependency) => !pending.has(dependency)));
     if (ready.length === 0) throw new Error(`Data source dependency cycle includes ${JSON.stringify([...pending][0])}.`);
     for (const address of ready) {
       pending.delete(address);
-      ordered.push({ ...byAddress.get(address)!, dependencies: [...(dependencies.get(address) ?? [])].sort() });
+      ordered.push({ ...byAddress.get(address)!, dependencies: [...dependencies.get(address)!].sort() });
     }
   }
   return ordered;
 }
 
-function referencedProviderEphemerals(
+export function referencedProviderEphemerals(
   blocks: readonly Block[],
   resources: readonly EphemeralConfiguration[],
   locals: ReadonlyMap<string, Expression>,
@@ -2510,8 +2511,7 @@ function referencedProviderEphemerals(
   let pending = [...required];
   while (pending.length > 0) {
     const name = pending.pop()!;
-    const resource = byName.get(name);
-    if (!resource) continue;
+    const resource = byName.get(name)!;
     const dependencies = new Set<string>();
     addReferences(resource.block, dependencies);
     for (const dependency of dependencies) {
@@ -2523,7 +2523,7 @@ function referencedProviderEphemerals(
   return required;
 }
 
-function orderProviderEphemeralResources(
+export function orderProviderEphemeralResources(
   resources: readonly EphemeralConfiguration[],
   locals: ReadonlyMap<string, Expression>,
   blocks: readonly Block[],
@@ -2551,7 +2551,7 @@ function orderProviderEphemeralResources(
   const pending = new Set(resources.map((resource) => resource.address));
   const ordered: EphemeralConfiguration[] = [];
   while (pending.size > 0) {
-    const ready = [...pending].filter((address) => [...(dependencies.get(address) ?? [])].every((dependency) => !pending.has(dependency)));
+    const ready = [...pending].filter((address) => [...dependencies.get(address)!].every((dependency) => !pending.has(dependency)));
     if (ready.length === 0) throw new Error(`Ephemeral resource dependency cycle includes ${JSON.stringify([...pending][0])}.`);
     for (const address of ready) {
       pending.delete(address);
@@ -2600,7 +2600,7 @@ function referencesInBodyWithLocals(block: Block, locals: ReadonlyMap<string, Ex
   return result;
 }
 
-function directActionDependencies(
+export function directActionDependencies(
   blocks: readonly Block[],
   locals: ReadonlyMap<string, Expression>,
   address: string,
@@ -2679,7 +2679,7 @@ function terraformDataConfiguration(configuration: ConfigurationLoadResult): Con
   };
 }
 
-function operationProviderDependencies(
+export function operationProviderDependencies(
   block: Block | undefined,
   locals: ReadonlyMap<string, Expression>,
   resources: readonly ProviderChangeOperation[],
@@ -2726,7 +2726,7 @@ function operationProviderDependencies(
   return [...dependencies];
 }
 
-function operationConditionDependencies(
+export function operationConditionDependencies(
   block: Block | undefined,
   locals: ReadonlyMap<string, Expression>,
   operations: readonly ConditionOnlyOperation[],
@@ -2748,7 +2748,7 @@ function operationConditionDependencies(
   return [...dependencies];
 }
 
-function operationScopeValues(encoded: string | undefined): Readonly<Record<string, TerraformValue>> | undefined {
+export function operationScopeValues(encoded: string | undefined): Readonly<Record<string, TerraformValue>> | undefined {
   if (!encoded) return undefined;
   try {
     const decoded = decodeDynamicValue({ msgpack: Buffer.from(encoded, 'base64') }, { kind: 'dynamic' });
@@ -2759,7 +2759,7 @@ function operationScopeValues(encoded: string | undefined): Readonly<Record<stri
   }
 }
 
-function operationProviderBuiltinDependencies(
+export function operationProviderBuiltinDependencies(
   block: Block | undefined,
   locals: ReadonlyMap<string, Expression>,
   available: ReadonlySet<string>,
@@ -2784,7 +2784,7 @@ function operationProviderBuiltinDependencies(
   return [...dependencies];
 }
 
-function operationProviderEphemeralDependencies(
+export function operationProviderEphemeralDependencies(
   block: Block | undefined,
   locals: ReadonlyMap<string, Expression>,
   available: readonly ProviderEphemeralOperation[],
@@ -3018,26 +3018,25 @@ function plannedProviderAction(
     : resourceAction(priorValue, plan.plannedValue, plan.requiresReplace);
 }
 
-function resourceAction(prior: TerraformValue, planned: TerraformValue, requiresReplace: unknown): PlanOperationAction | 'no-op' {
+export function resourceAction(prior: TerraformValue, planned: TerraformValue, requiresReplace: unknown): PlanOperationAction | 'no-op' {
   if (planned.state === 'null') return prior.state === 'null' ? 'no-op' : 'delete';
   if (prior.state === 'null') return 'create';
   if (Array.isArray(requiresReplace) && requiresReplace.length > 0) return 'replace';
   return terraformValuesEqual(prior, planned) ? 'no-op' : 'update';
 }
 
-function mockResourceAction(prior: TerraformValue, planned: TerraformValue, requiresReplace: unknown): PlanOperationAction | 'no-op' {
+export function mockResourceAction(prior: TerraformValue, planned: TerraformValue, requiresReplace: unknown): PlanOperationAction | 'no-op' {
   if (planned.state === 'null') return prior.state === 'null' ? 'no-op' : 'delete';
   if (prior.state === 'null') return 'create';
   if (Array.isArray(requiresReplace) && requiresReplace.length > 0) return 'replace';
   return valuesEqualWithUnknowns(prior, planned) ? 'no-op' : 'update';
 }
 
-function valuesEqualWithUnknowns(left: TerraformValue, right: TerraformValue): boolean {
+export function valuesEqualWithUnknowns(left: TerraformValue, right: TerraformValue): boolean {
   if (left.state === 'unknown' || right.state === 'unknown') return true;
   if (left.state !== right.state || left.type.kind !== right.type.kind) return false;
   if (left.state === 'null') return true;
   if (left.type.kind === 'object' || left.type.kind === 'map') {
-    if (right.type.kind !== 'object' && right.type.kind !== 'map') return false;
     const leftValues = left.value as ReadonlyMap<string, TerraformValue>;
     const rightValues = right.value as ReadonlyMap<string, TerraformValue>;
     return leftValues.size === rightValues.size
@@ -3047,7 +3046,6 @@ function valuesEqualWithUnknowns(left: TerraformValue, right: TerraformValue): b
       });
   }
   if (left.type.kind === 'tuple' || left.type.kind === 'list' || left.type.kind === 'set') {
-    if (right.type.kind !== 'tuple' && right.type.kind !== 'list' && right.type.kind !== 'set') return false;
     const leftValues = left.value as readonly TerraformValue[];
     const rightValues = right.value as readonly TerraformValue[];
     return leftValues.length === rightValues.length
@@ -3083,7 +3081,7 @@ function providerInstanceKeyId(key?: InstanceKey): string {
   return key ? `${key.kind}:${key.value}` : 'singleton';
 }
 
-function providerStateInstanceKey(instance: StateInstanceV4): InstanceKey | undefined {
+export function providerStateInstanceKey(instance: StateInstanceV4): InstanceKey | undefined {
   if (!instance.indexKey) return undefined;
   if (instance.indexKey.kind === 'string') return { kind: 'string', value: instance.indexKey.value };
   if (instance.indexKey.kind === 'number') {
@@ -3093,7 +3091,7 @@ function providerStateInstanceKey(instance: StateInstanceV4): InstanceKey | unde
   throw new Error('Provider state contains an invalid instance key.');
 }
 
-function providerInstanceGroupValue(
+export function providerInstanceGroupValue(
   eachMode: 'list' | 'map' | undefined,
   instances: ReadonlyMap<string, { readonly key?: InstanceKey; readonly value: TerraformValue }>,
 ): TerraformValue {
@@ -3110,7 +3108,7 @@ function providerInstanceGroupValue(
   return entries[0]?.value ?? nullValue();
 }
 
-function providerDataInstanceValue(
+export function providerDataInstanceValue(
   group: TerraformValue | undefined,
   eachMode: 'list' | 'map' | undefined,
   key?: InstanceKey,
@@ -3186,8 +3184,8 @@ function createRemoteStateOperation(
     data_block: data.block,
     data_scope: encodeSafeScope(scope),
     ...conditionScopeMetadata(scope),
-    ...(value ? { planned_value: Buffer.from(dynamicMessage(encodeDynamicValue(value, REMOTE_STATE_SCHEMA.valueType), 'Planned remote state is unavailable.').msgpack ?? []).toString('base64') } : {}),
-    ...(!value ? { planned_partial_value: Buffer.from(dynamicMessage(encodeDynamicValue(partial, REMOTE_STATE_SCHEMA.valueType), 'Planned remote state is unavailable.').msgpack ?? []).toString('base64') } : {}),
+    ...(value ? { planned_value: Buffer.from(dynamicMessage(encodeDynamicValue(value, REMOTE_STATE_SCHEMA.valueType), 'Planned remote state is unavailable.').msgpack!).toString('base64') } : {}),
+    ...(!value ? { planned_partial_value: Buffer.from(dynamicMessage(encodeDynamicValue(partial, REMOTE_STATE_SCHEMA.valueType), 'Planned remote state is unavailable.').msgpack!).toString('base64') } : {}),
     sensitive_paths: serializedSensitiveAttributePaths(value ?? partial),
     dependencies: qualifyDependencies(data.dependencies, moduleAddress),
   };
@@ -3285,7 +3283,7 @@ function createProviderEphemeralOperation(
 function providerConfigPlanFields(runtime: ProviderRuntime): Pick<ProviderChangeOperation, 'provider_config' | 'provider_config_block' | 'provider_config_scope'> {
   const safeConfig = encodeDynamicValue(stripEphemeralValues(runtime.providerConfig), runtime.schema.provider.valueType);
   return {
-    provider_config: Buffer.from(dynamicMessage(safeConfig, 'Provider config is unavailable.').msgpack ?? []).toString('base64'),
+    provider_config: Buffer.from(dynamicMessage(safeConfig, 'Provider config is unavailable.').msgpack!).toString('base64'),
     ...(runtime.providerConfigBlock ? {
       provider_config_block: runtime.providerConfigBlock,
       provider_config_scope: encodeSafeScope(runtime.providerConfigScope),
@@ -3295,7 +3293,7 @@ function providerConfigPlanFields(runtime: ProviderRuntime): Pick<ProviderChange
 
 function encodeSafeScope(scope: Readonly<Record<string, TerraformValue>>): string {
   const safe = new Map([...Object.entries(scope)].map(([name, value]) => [name, stripEphemeralValues(value)]));
-  return Buffer.from(encodeDynamicValue(objectValue(safe), { kind: 'dynamic' }).msgpack ?? []).toString('base64');
+  return Buffer.from(encodeDynamicValue(objectValue(safe), { kind: 'dynamic' }).msgpack!).toString('base64');
 }
 
 function providerConfigurationKey(localName: string, alias: string | undefined): string {
@@ -3390,9 +3388,9 @@ function createRefreshOnlyProviderOperation(
     ...(sameState && bindingChanged ? { binding_only: true } : {}),
     schema_version: schema.version,
     ...providerConfigPlanFields(runtime),
-    resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack ?? []).toString('base64'),
-    prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack ?? []).toString('base64'),
-    planned_state: Buffer.from(dynamicMessage(plannedWire, 'Refreshed state is unavailable.').msgpack ?? []).toString('base64'),
+    resource_config: Buffer.from(dynamicMessage(nullWire, 'Resource config is unavailable.').msgpack!).toString('base64'),
+    prior_state: Buffer.from(dynamicMessage(priorWire, 'Prior resource state is unavailable.').msgpack!).toString('base64'),
+    planned_state: Buffer.from(dynamicMessage(plannedWire, 'Refreshed state is unavailable.').msgpack!).toString('base64'),
     ...(refreshedPrior ? { sensitive_paths: serializedSensitiveAttributePaths(refreshedPrior.value) } : {}),
     prior_private: storedPrior.privateState.toString('base64'),
     planned_private: refreshedPrior?.privateState.toString('base64') ?? '',
@@ -3459,10 +3457,6 @@ async function refreshPriorResource(
   if (refreshed.state === 'unknown') throw new Error(`Provider ${runtime.source} returned unknown state while refreshing ${typeName}.${prior.resource.name}.`);
   const refreshedIdentity = readIdentityEnvelope(response.new_identity, identitySchema, `${typeName}.${prior.resource.name}`);
   return { ...prior, value: refreshed, privateState: bytes(response.private), ...(refreshedIdentity ? { identity: refreshedIdentity } : {}) };
-}
-
-function hasDeferredResult(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length > 0;
 }
 
 function isUnimplementedRpc(error: unknown): boolean {
@@ -3573,38 +3567,6 @@ function splitResourceAddress(address: string): [string, string] {
   return [address.slice(0, separator), address.slice(separator + 1)];
 }
 
-function dynamicMessage(value: unknown, message: string): ProtocolDynamicValue {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(message);
-  const dynamic = value as Record<string, unknown>;
-  const msgpack = bytes(dynamic.msgpack);
-  const json = bytes(dynamic.json);
-  if (msgpack.length > 0) return { msgpack };
-  if (json.length > 0) return { json };
-  throw new Error(message);
-}
-
-function bytes(value: unknown): Buffer {
-  if (Buffer.isBuffer(value)) return value;
-  if (value instanceof Uint8Array) return Buffer.from(value);
-  return Buffer.alloc(0);
-}
-
-function throwProviderDiagnostics(value: unknown, source: string, address?: string): void {
-  if (!Array.isArray(value)) return;
-  const errors: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'object' || item === null) throw new Error(`Provider ${source} returned an invalid diagnostic.`);
-    const diagnostic = item as Record<string, unknown>;
-    const severity = typeof diagnostic.severity === 'string' ? diagnostic.severity.toLowerCase() : 'error';
-    const summary = typeof diagnostic.summary === 'string' ? diagnostic.summary : 'Provider error';
-    const detail = typeof diagnostic.detail === 'string' ? diagnostic.detail : '';
-    const text = `${summary}${detail ? `: ${detail}` : ''}`;
-    if (severity === 'warning') process.stderr.write(`Warning from provider ${source}${address ? ` for ${address}` : ''}: ${text}\n`);
-    else errors.push(text);
-  }
-  if (errors.length > 0) throw new Error(`Provider ${source}${address ? ` for ${address}` : ''}: ${errors.join('\n')}`);
-}
-
 function property(object: JsonObject, name: string): JsonValue | undefined {
   return object.properties.find((item) => item.key === name)?.value;
 }
@@ -3624,7 +3586,7 @@ function optionalRawState(value: JsonValue | undefined): { readonly json: Buffer
     : { json: Buffer.from(renderStateJson(value), 'utf8') };
 }
 
-function jsonIntegerString(value: unknown): string {
+export function jsonIntegerString(value: unknown): string {
   if (typeof value === 'string' && /^\d+$/.test(value)) return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
   if (typeof value === 'object' && value !== null && 'kind' in value

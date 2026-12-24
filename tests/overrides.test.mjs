@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseHcl } from '../dist/hcl/parser.js';
-import { applyConfigurationOverrides } from '../dist/config/overrides.js';
+import { applyConfigurationOverrides, isIgnoredConfigurationFile } from '../dist/config/overrides.js';
 import { loadConfiguration } from '../dist/config/loader.js';
 import { collectProviderRequirements } from '../dist/providers/schema.js';
 import { localStateLocation } from '../dist/state/local-backend.js';
@@ -222,4 +222,66 @@ test('merges only named required-provider keys from grouped HCL expressions', ()
   const terraform = result.files[0].parseResult.body.items.find((item) => item.kind === 'block' && item.type === 'terraform');
   const providers = terraform.body.items.find((item) => item.kind === 'block' && item.type === 'required_providers');
   assert.deepEqual(providers.body.items.map((item) => item.name), ['example']);
+});
+
+test('covers ignored names, incomplete override files, and supported nested overrides', () => {
+  assert.equal(isIgnoredConfigurationFile('#temporary#'), true);
+  assert.equal(isIgnoredConfigurationFile('notes~'), true);
+  assert.equal(isIgnoredConfigurationFile('main.tf'), false);
+
+  const primary = parseHcl(`orphan = true
+variable "size" {
+  type = number
+  validation {
+    condition = true
+    error_message = "Primary validation."
+  }
+}
+output "result" {
+  value = "ready"
+  precondition {
+    condition = true
+    error_message = "Primary output condition."
+  }
+}
+resource "terraform_data" "item" { input = "base" }
+data "example_lookup" "item" { name = "base" }
+`, 'main.tf');
+  const override = parseHcl(`variable "size" {
+  validation {
+    condition = false
+    error_message = "Override validation."
+  }
+}
+output "result" {
+  precondition {
+    condition = false
+    error_message = "Override output condition."
+  }
+}
+resource "terraform_data" "item" {
+  lifecycle {
+    prevent_destroy = true
+    action_trigger {}
+  }
+}
+data "example_lookup" "item" {
+  lifecycle { prevent_destroy = true }
+}
+provider "example" { alias = var.alias }
+`, 'override.tf');
+  assert.deepEqual(primary.diagnostics, []);
+  assert.deepEqual(override.diagnostics, []);
+
+  const incompleteOverride = { filename: 'empty_override.tf', format: 'hcl' };
+  const result = applyConfigurationOverrides([
+    { filename: 'main.tf', format: 'hcl', parseResult: primary, diagnostics: [] },
+    { filename: 'override.tf', format: 'hcl', parseResult: override, diagnostics: [] },
+    incompleteOverride,
+  ]);
+  assert.equal(result.diagnostics.length, 1);
+  assert.match(result.diagnostics[0].summary, /Invalid override block/u);
+  const resource = result.files.flatMap((file) => file.parseResult?.body.items ?? [])
+    .find((item) => item.kind === 'block' && item.type === 'resource');
+  assert.ok(resource.body.items.some((item) => item.kind === 'block' && item.type === 'lifecycle'));
 });

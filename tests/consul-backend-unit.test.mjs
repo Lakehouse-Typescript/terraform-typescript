@@ -87,6 +87,7 @@ test('rejects invalid Consul address, path, TLS, and boolean settings', () => {
     [{ path: '/absolute' }, /must not begin with a slash/],
     [{ path: 'state', address: 'ftp://consul.example' }, /address or scheme is invalid/],
     [{ path: 'state', address: 'https://user:pass@consul.example' }, /address or scheme is invalid/],
+    [{ path: 'state', address: 'http://consul.example', scheme: 'ftp' }, /address or scheme is invalid/],
     [{ path: 'state', scheme: 'ftp', address: 'consul.example' }, /address or scheme is invalid/],
     [{ path: 'state', gzip: 'sometimes' }, /Invalid Consul gzip setting/],
     [{ path: 'state', lock: 1 }, /Invalid Consul lock setting/],
@@ -117,6 +118,7 @@ async function fixture(t, options = {}) {
   const sessions = new Set();
   let modifyIndex = 0;
   let rejectNextCasWith413 = options.rejectNextCasWith413 === true;
+  let rejectNextCasWith500 = options.rejectNextCasWith500 === true;
   let rejectLockInfoWrite = options.rejectLockInfoWrite === true;
   let declineFirstLockAcquire = options.declineFirstLockAcquire === true;
   const server = createServer(async (incoming, outgoing) => {
@@ -138,6 +140,10 @@ async function fixture(t, options = {}) {
     };
 
     if (route === '/v1/session/create' && incoming.method === 'PUT') {
+      if (options.invalidSessionResponse) {
+        send(200, { ID: 17 });
+        return;
+      }
       const id = '00000000-0000-4000-8000-' + String(modifyIndex + 1).padStart(12, '0');
       sessions.add(id);
       send(200, { ID: id });
@@ -172,6 +178,15 @@ async function fixture(t, options = {}) {
             send(413, { Errors: [{ What: 'request body too large' }] });
             return;
           }
+          if (rejectNextCasWith500) {
+            rejectNextCasWith500 = false;
+            send(500, { Errors: [{ What: 'internal transaction failure' }] });
+            return;
+          }
+          if (options.invalidCasResponse) {
+            send(200, { Results: [] });
+            return;
+          }
           const current = records.get(item.Key);
           if ((current?.ModifyIndex ?? 0) !== item.Index) {
             send(409, { Errors: [{ What: 'cas conflict' }] });
@@ -195,6 +210,10 @@ async function fixture(t, options = {}) {
     if (route.startsWith('/v1/kv/')) {
       const key = keyFromRoute();
       if (incoming.method === 'GET' && url.searchParams.has('keys')) {
+        if (options.invalidWorkspaceList) {
+          send(200, { Keys: 'not-an-array' });
+          return;
+        }
         const keys = [...records.keys()].filter((entry) => entry.startsWith(key)).sort();
         send(keys.length ? 200 : 404, keys);
         return;
@@ -319,6 +338,58 @@ test('falls back to chunks when Consul rejects a small state write as too large'
   const manifest = JSON.parse(Buffer.from(stored.Value, 'base64').toString('utf8'));
   assert.equal(manifest.chunks.length, 1);
   assert.equal(await readConsulState(state), source);
+});
+
+test('rejects invalid Consul sessions, workspace lists, entries, and transactions', async (t) => {
+  const invalidSession = await fixture(t, { invalidSessionResponse: true });
+  await assert.rejects(acquireConsulStateLock(invalidSession.location(), 'plan'), /did not return a lock session/u);
+
+  const invalidWorkspaces = await fixture(t, { invalidWorkspaceList: true });
+  await assert.rejects(listConsulWorkspaces(invalidWorkspaces.location()), /Invalid Consul workspace list/u);
+
+  const invalidPair = await fixture(t);
+  const malformedLocation = invalidPair.location({ lock: false });
+  invalidPair.records.set(malformedLocation.path, {
+    Key: 1, Value: null, ModifyIndex: 1, Flags: 0,
+  });
+  await assert.rejects(readConsulState(malformedLocation), /invalid state entry/u);
+
+  const invalidTransaction = await fixture(t, { invalidCasResponse: true });
+  await assert.rejects(writeConsulState(invalidTransaction.location({ lock: false }), '{"version":4}'),
+    /invalid state transaction/u);
+
+  const failedTransaction = await fixture(t, { rejectNextCasWith500: true });
+  await assert.rejects(writeConsulState(failedTransaction.location({ lock: false }), '{"version":4}'), /HTTP 500/u);
+
+  const raced = await fixture(t);
+  const racedLocation = raced.location({ lock: false });
+  racedLocation.modifyIndex = 7;
+  await assert.rejects(writeConsulState(racedLocation, '{"version":4}'), /changed during this operation/u);
+
+  const conflicting = await fixture(t);
+  const conflictingLocation = conflicting.location();
+  const lockKey = conflictingLocation.path + '/.lock';
+  conflicting.records.set(lockKey, {
+    Key: lockKey, Value: null, ModifyIndex: 1, Flags: 0, Session: 'existing-session',
+  });
+  await assert.rejects(acquireConsulStateLock(conflictingLocation, 'plan'), /conflicting flags/u);
+  assert.equal(conflicting.sessions.size, 0);
+});
+
+test('keeps mismatched Consul lock metadata and makes lock release idempotent', async (t) => {
+  const { records, location } = await fixture(t);
+  const state = location();
+  const release = await acquireConsulStateLock(state, 'apply');
+  const infoPath = state.path + '/.lockinfo';
+  const info = records.get(infoPath);
+  assert.ok(info);
+  records.set(infoPath, {
+    ...info,
+    Value: Buffer.from(JSON.stringify({ ID: 'another-lock' })).toString('base64'),
+  });
+  await release();
+  await release();
+  assert.ok(records.has(infoPath));
 });
 
 test('rejects malformed and corrupted manifests and deletes every state chunk', async (t) => {

@@ -68,6 +68,8 @@ test('normalizes resource addresses and checks source membership', () => {
   assert.equal(stateMoveSourceExists(current, 'test_item.old', 'test_item.new'), true);
   assert.equal(stateMoveSourceExists(current, 'test_item.missing', 'test_item.new'), false);
   assert.throws(() => stateAddressDetails('module.!bad.test_item.old'), /Invalid module address/);
+  assert.throws(() => stateAddressDetails('!bad.old'), /Invalid resource address/);
+  assert.throws(() => stateAddressDetails('test_item.'), /Invalid resource address/);
   assert.throws(() => stateAddressDetails('test_item.!bad'), /Invalid resource address/);
   assert.throws(() => stateAddressDetails('test_item.old[not-json]'), /Invalid string instance key/);
 });
@@ -187,4 +189,143 @@ test('validates provider and instance modes for transformed destination groups',
 
 test('rejects moving a module into one of its own descendants', () => {
   assert.throws(() => moveStateModuleAddress(state(), 'module.parent', 'module.parent.module.child'), /cannot be moved into itself/);
+});
+
+test('covers address parsing, ordering, and indexed membership boundaries', () => {
+  const current = state([resource('old')]);
+
+  assert.equal(stateAddressExists(current, 'test_item.old[0]'), false);
+  assert.throws(() => stateAddressDetails('test_item.old[0'), /Invalid resource address/);
+  assert.throws(() => stateAddressDetails('test_item.old[9007199254740992]'), /too large/);
+  assert.throws(() => stateAddressDetails('test_item.old[1]tail'), /Invalid resource instance address/);
+  assert.throws(() => stateAddressDetails('test_item.old[true]'), /must be a string or a whole number/);
+  assert.throws(() => stateAddressDetails('test_item.old]'), /Invalid resource address/);
+  assert.throws(() => stateAddressDetails('test_item..old'), /Invalid resource address/);
+  assert.equal(normalizeStateAddress('test_item.old["say \\\"hi\\\""]'), 'test_item.old["say \\\"hi\\\""]');
+
+  assert.ok(compareStateResourceAddresses('data.test_item.item', 'test_item.item') < 0);
+  assert.ok(compareStateResourceAddresses('test_item.item', 'data.test_item.item') > 0);
+  assert.ok(compareStateResourceAddresses('test_item.item[0]', 'test_item.item["0"]') < 0);
+  assert.ok(compareStateResourceAddresses('test_item.item["0"]', 'test_item.item[0]') > 0);
+});
+
+test('moves string-keyed resources and rejects mixed or mismatched instance modes', () => {
+  const mapState = state([resource('old', { each: 'map', instances: [instance('west'), instance('east')] })]);
+  const moved = moveStateAddress(mapState, 'test_item.old', 'test_item.new');
+  const parsed = parseStateFile(moved.source);
+  assert.ok(parsed.state);
+  assert.equal(parsed.state.resources[0].eachMode, 'map');
+  assert.deepEqual(parsed.state.resources[0].instances.map((item) => item.indexKey?.value).sort(), ['east', 'west']);
+
+  assert.throws(() => moveStateAddress(
+    state([resource('old', { each: 'list', instances: [instance(0), instance(1)] })]),
+    'test_item.old',
+    'test_item.new[2]',
+  ), /maps multiple source instances/);
+  assert.throws(() => moveStateAddress(
+    state([resource('old', { each: 'map', instances: [instance('west'), instance(0)] })]),
+    'test_item.old',
+    'test_item.new',
+  ), /incompatible numeric and string keys/);
+  assert.throws(() => moveStateAddress(
+    state([resource('old', { each: 'list', instances: [instance(0)] })]),
+    'test_item.old',
+    'test_item.new["west"]',
+  ), /do not match the source instance mode/);
+
+  const unindexedRepeated = moveStateAddress(
+    state([resource('old', { each: 'list', instances: [instance(undefined)] })]),
+    'test_item.old',
+    'test_item.new',
+  );
+  assert.deepEqual(unindexedRepeated.moves, [{ from: 'test_item.old', to: 'test_item.new' }]);
+
+});
+
+test('allows mixed destination instances when requested and retains the remaining source group', () => {
+  const mixed = moveStateAddress(
+    state([resource('old'), resource('new', { each: 'list', instances: [instance(0)] })]),
+    'test_item.old',
+    'test_item.new',
+    { allowMixedInstanceModes: true },
+  );
+  const mixedState = parseStateFile(mixed.source);
+  assert.ok(mixedState.state);
+  assert.equal(mixedState.state.resources[0].eachMode, undefined);
+  assert.deepEqual(mixedState.state.resources[0].instances.map((item) =>
+    item.indexKey?.kind === 'number' ? Number(item.indexKey.raw) : item.indexKey?.value).sort(), [0, undefined].sort());
+
+  const partial = moveStateAddress(
+    state([resource('old', { each: 'list', instances: [instance(0), instance(1)] })]),
+    'test_item.old[0]',
+    'test_item.new[0]',
+  );
+  const partialState = parseStateFile(partial.source);
+  assert.ok(partialState.state);
+  assert.deepEqual(partialState.state.resources.map((item) => [item.name, item.instances.length]), [['old', 1], ['new', 1]]);
+
+  const dataMove = moveStateAddress(
+    state([resource('old', { mode: 'data' }), resource('new', { mode: 'data', instances: [] })]),
+    'data.test_item.old',
+    'data.test_item.new',
+  );
+  const dataState = parseStateFile(dataMove.source);
+  assert.ok(dataState.state);
+  assert.equal(dataState.state.resources[0].mode, 'data');
+});
+
+test('covers provider-transformed state move failures and successful edge cases', () => {
+  assert.throws(() => moveStateAddressWithTransform(state(), 'test_item.old', 'test_new.old', provider, (item) => item.raw), /No resource instances/);
+  assert.throws(() => moveStateAddressWithTransform(
+    state([resource('old', { each: 'list', instances: [instance(0), instance(1)] })]),
+    'test_item.old',
+    'test_new.new[2]',
+    provider,
+    (item) => item.raw,
+  ), /maps multiple source instances/);
+
+  const partial = moveStateAddressWithTransform(
+    state([resource('old', { each: 'list', instances: [instance(0), instance(1)] })], ''),
+    'test_item.old[0]',
+    'test_new.new[0]',
+    provider,
+    (item) => item.raw,
+  );
+  const partialState = parseStateFile(partial.source);
+  assert.ok(partialState.state);
+  assert.deepEqual(partialState.state.resources.map((item) => [item.type, item.instances.length]), [['test_item', 1], ['test_new', 1]]);
+  assert.ok(partialState.state.lineage);
+
+  const wholeMap = moveStateAddressWithTransform(
+    state([resource('old', { each: 'map', instances: [instance('west')] })]),
+    'test_item.old',
+    'test_new.new',
+    provider,
+    (item) => item.raw,
+  );
+  assert.deepEqual(wholeMap.moves, [{ from: 'test_item.old["west"]', to: 'test_new.new["west"]' }]);
+
+  let transforms = 0;
+  const deposed = moveStateAddressWithTransform(
+    state([resource('old', { instances: [instance(undefined, { deposed: 'old-instance' })] })]),
+    'test_item.old',
+    'test_new.new',
+    provider,
+    (item) => { transforms += 1; return item.raw; },
+  );
+  const deposedState = parseStateFile(deposed.source);
+  assert.ok(deposedState.state);
+  assert.equal(transforms, 0);
+  assert.equal(deposedState.state.resources[0].instances[0].deposed, 'old-instance');
+
+  assert.throws(() => moveStateAddressWithTransform(
+    state([
+      resource('old', { each: 'list', instances: [instance(0)] }),
+      resource('new', { type: 'test_new', instances: [instance(undefined)] }),
+    ]),
+    'test_item.old[0]',
+    'test_new.new[0]',
+    provider,
+    (item) => item.raw,
+  ), /single unkeyed instance/);
 });

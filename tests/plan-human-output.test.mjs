@@ -45,13 +45,133 @@ test('renders changed set blocks as removals and additions with their contents h
   const schemas = new Map([['example/example', { resources: new Map([['example_item', schema]]) }]]);
   const details = formatHumanPlanDetails(JSON.stringify([{
     address: 'example_item.test', type: 'example_item', name: 'test', mode: 'managed', provider_name: 'example/example',
-    change: { actions: ['update'], before: { tags: [{ value: 'old-secret', plain: 'old-public' }] },
-      after: { tags: [{ value: 'new-secret', plain: 'new-public' }] }, before_sensitive: { tags: true }, after_sensitive: { tags: true } },
+    change: { actions: ['update'], before: { tags: [
+      { value: 'old-secret', plain: 'old-public' }, { value: 'shared-secret', plain: 'shared-public' },
+    ] }, after: { tags: [
+      { value: 'new-secret', plain: 'new-public' }, { value: 'shared-secret', plain: 'shared-public' },
+    ] }, before_sensitive: { tags: true }, after_sensitive: { tags: true } },
   }]), '{}', schemas);
   const output = details.resources.get('example_item.test').join('\n');
   assert.match(output, /- tags \{/);
   assert.match(output, /\+ tags \{/);
+  assert.match(output, /1 unchanged block hidden/u);
   assert.doesNotMatch(output, /old-secret|new-secret|old-public|new-public/);
+});
+
+test('hides nested set contents when sensitivity comes from each element', () => {
+  const child = { attributes: new Map(), nestedBlocks: new Map() };
+  const schema = { attributes: new Map(), nestedBlocks: new Map([['tags', { mode: 'set', schema: child }]]) };
+  const schemas = new Map([['example/example', { resources: new Map([['example_item', schema]]) }]]);
+  const details = formatHumanPlanDetails(JSON.stringify([{
+    address: 'example_item.test', type: 'example_item', name: 'test', mode: 'managed', provider_name: 'example/example',
+    change: {
+      actions: ['update'],
+      before: { tags: [{ value: 'before' }] }, after: { tags: [{ value: 'after' }] },
+      before_sensitive: { tags: [{ value: false }] }, after_sensitive: { tags: [{ value: true }] },
+    },
+  }]), '{}', schemas);
+  assert.match(details.resources.get('example_item.test').join('\n'), /contents will not be displayed/u);
+});
+
+test('formats provider blocks, lifecycle markers, hidden values, and JSON output shapes', () => {
+  const emptySchema = { attributes: new Map(), nestedBlocks: new Map() };
+  const resourceSchema = {
+    attributes: new Map([
+      ['id', { writeOnly: false, sensitive: false }],
+      ['optional', { writeOnly: false, sensitive: false }],
+      ['plain_one', { writeOnly: false, sensitive: false }],
+      ['plain_two', { writeOnly: false, sensitive: false }],
+      ['token', { writeOnly: true, sensitive: true }],
+    ]),
+    nestedBlocks: new Map([
+      ['groups', { mode: 'map', schema: emptySchema }],
+      ['items', { mode: 'list', schema: emptySchema }],
+      ['pending', { mode: 'single', schema: emptySchema }],
+      ['new_groups', { mode: 'map', schema: emptySchema }],
+    ]),
+  };
+  const dataSchema = { attributes: new Map([['id', { writeOnly: false, sensitive: false }]]), nestedBlocks: new Map() };
+  const schemas = new Map([['example/example', {
+    resources: new Map([['example_item', resourceSchema]]),
+    dataSources: new Map([['example_lookup', dataSchema]]),
+  }]]);
+  const details = formatHumanPlanDetails(JSON.stringify([
+    { address: 'missing.change' },
+    { change: { actions: ['create'], after: {} } },
+    { address: 'skip.no-actions', change: {} },
+    { address: 'skip.empty', change: { actions: [7], before: null, after: null } },
+    { address: 'skip.no-op', change: { actions: ['no-op'], before: null, after: null } },
+    { address: 'generic.read', change: { actions: ['read'], before: null, after: { 'quoted name': 'read', count: 1 } } },
+    { address: 'generic.update', change: { actions: ['update'], before: { count: 1, stable: 'same' }, after: { count: 1, stable: 'same' } } },
+    { address: 'generic.kind-change', change: { actions: ['update'], before: { value: 1 }, after: { value: '1' } } },
+    { address: 'generic.delete', change: { actions: ['delete'], before: { absent: null, stable: 'old' }, after: null } },
+    { address: 'generic.create-unknown', change: { actions: ['create'], before: { value: 'prior' }, after: { value: null }, after_unknown: { value: true } } },
+    { address: 'generic.create-null', change: { actions: ['create'], before: { value: 'prior' }, after: { value: null } } },
+    { address: 'generic.incomplete-type', name: 'incomplete', mode: 'managed', provider_name: 'example/example',
+      change: { actions: ['create'], before: null, after: { value: 'shown' } } },
+    {
+      address: 'example_item.created', type: 'example_item', name: 'created', mode: 'managed', provider_name: 'example/example',
+      change: { actions: ['create'], before: { optional: 'old' }, after: { id: 'created', optional: null, token: 'never display' } },
+    },
+    {
+      address: 'example_item.updated', type: 'example_item', name: 'updated', mode: 'managed', provider_name: 'example/example',
+      change: {
+        actions: ['update'],
+        before: { id: 'same', optional: null, plain_one: 'stable', plain_two: 'stable', token: 'old secret', groups: { east: {}, west: {} }, items: [{}], pending: null, new_groups: { east: { value: 'old' } } },
+        after: { id: 'same', optional: null, plain_one: 'stable', plain_two: 'stable', token: 'new secret', groups: { east: {}, west: {} }, items: [], pending: null,
+          new_groups: { east: { value: 'new' }, west: { value: 'added' } } },
+        after_unknown: { pending: true },
+      },
+    },
+    {
+      address: 'example_item.one-unchanged', type: 'example_item', name: 'one-unchanged', mode: 'managed', provider_name: 'example/example',
+      change: { actions: ['update'], before: { plain_one: 'same' }, after: { plain_one: 'same' } },
+    },
+    {
+      address: 'example_item.deleted', type: 'example_item', name: 'deleted', mode: 'managed', provider_name: 'example/example',
+      change: { actions: ['delete'], before: { optional: null }, after: { id: 'provider-supplied-after' } },
+    },
+    {
+      address: 'terraform_data.item', type: 'terraform_data', name: 'item', mode: 'managed',
+      change: { actions: ['create'], before: null, after: { input: 'data' } },
+    },
+    {
+      address: 'data.example_lookup.read', type: 'example_lookup', name: 'read', mode: 'data', provider_name: 'example/example',
+      change: { actions: ['read'], before: null, after: { id: 'read-id' } },
+    },
+    {
+      address: 'data.terraform_remote_state.example', type: 'terraform_remote_state', name: 'example', mode: 'data',
+      change: { actions: ['read'], before: null, after: { outputs: {} } },
+    },
+  ]), JSON.stringify({
+    'a key': {
+      actions: ['create'], before: null,
+      after: { array: [1, true, null], empty: {}, enabled: false, nested: { value: 'shown' } },
+    },
+    removed: { actions: ['delete'], before: 'prior', after: null },
+    'unknown object': { actions: ['create'], after: {}, after_unknown: { nested: { value: true } } },
+    'unknown array': { actions: ['create'], after_unknown: [true] },
+    'unknown array empty': { actions: ['create'], after_unknown: [] },
+    'null with unknown object': { actions: ['create'], after: null, after_unknown: { nested: true } },
+    'some actions': { actions: [7, 'delete'], before: 'previous', after: null },
+    skipped: { actions: [] },
+  }), schemas);
+
+  assert.ok(details.resources.has('example_item.created'));
+  assert.ok(details.resources.has('example_item.updated'));
+  assert.ok(details.resources.has('data.example_lookup.read'));
+  assert.ok(details.resources.get('example_item.updated').some((line) => line.includes('known after apply')));
+  assert.ok(details.resources.get('example_item.updated').some((line) => line.includes('unchanged blocks hidden')));
+  assert.ok(details.resources.get('example_item.updated').some((line) => line.includes('items {}')));
+  assert.match(details.resources.get('example_item.created').join('\n'), /sensitive, write-only attribute/u);
+  assert.doesNotMatch([...details.resources.values()].flat().join('\n'), /never display|old secret|new secret/u);
+  assert.ok(details.outputs.some((line) => line.includes('"a key"')));
+  assert.ok(details.outputs.some((line) => line.includes('known after apply')));
+  assert.ok(details.outputs.some((line) => line.includes('removed')));
+
+  assert.throws(() => formatHumanPlanDetails('{}', '{}'), /resource changes are invalid/u);
+  assert.throws(() => formatHumanPlanDetails('[]', '[]'), /output changes are invalid/u);
+  assert.throws(() => formatHumanPlanDetails('{', '{}'), /plan changes are invalid/u);
 });
 
 test('shows resource and output changes in plans and saved plans', (t) => {

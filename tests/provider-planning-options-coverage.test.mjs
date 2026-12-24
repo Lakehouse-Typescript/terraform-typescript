@@ -29,6 +29,37 @@ test('plans empty provider configurations with default and explicit option value
     state,
   });
   assert.deepEqual(defaults.plan.changes, []);
+  assert.equal(defaults.plan.planning_mode, 'normal');
+
+  const destroyed = await buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: emptyConfiguration,
+    state,
+    destroy: true,
+  });
+  assert.equal(destroyed.plan.planning_mode, 'destroy');
+
+  const refreshed = await buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: emptyConfiguration,
+    state,
+    refreshOnly: true,
+  });
+  assert.equal(refreshed.plan.planning_mode, 'refresh-only');
+
+  const scoped = await buildProviderExecutionPlanWithOutputs({
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration: emptyConfiguration,
+    state,
+    includeExecutionScope: true,
+  });
+  assert.equal(typeof scoped.plan.execution_scope, 'string');
 
   const selectedParse = parseHcl('data {}\nephemeral {}\noutput {}', 'selected.tf');
   assert.deepEqual(selectedParse.diagnostics, []);
@@ -101,4 +132,40 @@ test('accepts explicit module, provider, and saved-plan context for an empty pla
   assert.deepEqual(result.plan.changes, []);
   assert.deepEqual([...result.outputs], []);
   assert.deepEqual([...result.providerBindings], []);
+});
+
+test('rejects provider runtimes unavailable to test mappings and child modules before loading plugins', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-unavailable-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const parsed = parseHcl(`
+resource "example_item" "item" {
+  provider = example.missing
+  name = "value"
+}
+`, 'main.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'main.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const base = {
+    directory,
+    workspace: 'default',
+    stateFile: join(directory, 'terraform.tfstate'),
+    configuration,
+    state,
+  };
+
+  await assert.rejects(() => buildProviderExecutionPlanWithOutputs({
+    ...base,
+    testProviderMappings: [],
+  }), /is not available in this test run/u);
+  await assert.rejects(() => buildProviderExecutionPlanWithOutputs({
+    ...base,
+    moduleAddress: 'module.child',
+    inheritedProviderBindings: new Map(),
+  }), /is not available to module "module.child"/u);
 });

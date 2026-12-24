@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import { homedir, tmpdir } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -9,6 +11,8 @@ import {
   credentialsFilePath,
   findCredentialHelper,
   loadTerraformCliConfiguration,
+  normalizeProviderPattern,
+  providerMethodMatches,
   runCredentialHelper,
   terraformCredentialHosts,
 } from '../dist/providers/cli-config.js';
@@ -71,8 +75,46 @@ test('covers CLI configuration syntax, duplicate blocks, and installation valida
 
   const configured = await load('plugin_cache_dir = "~/cache"');
   assert.equal(configured.pluginCacheDirectory, join(directory, 'cache'));
+  assert.equal((await load(`plugin_cache_dir = ${JSON.stringify('~')}`)).pluginCacheDirectory, directory);
+  assert.equal((await load(`plugin_cache_dir = ${JSON.stringify('~\\cache')}`)).pluginCacheDirectory, join(directory, 'cache'));
+  const previousExpandedPath = process.env.TERRAFORM_CLI_CONFIG_COVERAGE_PATH;
+  process.env.TERRAFORM_CLI_CONFIG_COVERAGE_PATH = join(directory, 'expanded');
+  try {
+    const variablePath = await load('plugin_cache_dir = "${TERRAFORM_CLI_CONFIG_COVERAGE_PATH}/cache"');
+    assert.equal(variablePath.pluginCacheDirectory, join(directory, 'expanded', 'cache'));
+    const simpleVariablePath = await load('plugin_cache_dir = "$TERRAFORM_CLI_CONFIG_COVERAGE_PATH/cache"');
+    assert.equal(simpleVariablePath.pluginCacheDirectory, join(directory, 'expanded', 'cache'));
+  } finally {
+    if (previousExpandedPath === undefined) delete process.env.TERRAFORM_CLI_CONFIG_COVERAGE_PATH;
+    else process.env.TERRAFORM_CLI_CONFIG_COVERAGE_PATH = previousExpandedPath;
+  }
   const grouped = await load('plugin_cache_dir = ("cache")');
   assert.equal(grouped.pluginCacheDirectory, join(directory, 'cache'));
+
+  const methods = await load(`provider_installation {
+  mode = "test"
+  direct {
+    include = ["example/*"]
+    exclude = ["example/blocked"]
+  }
+  filesystem_mirror { path = "~/mirror" }
+  filesystem_mirror { path = "relative-mirror" }
+  network_mirror { url = "https://mirror.example.test/base/" }
+}`);
+  assert.equal(methods.providerInstallation.length, 4);
+  assert.equal(methods.providerInstallation[1].path, join(directory, 'mirror'));
+  assert.equal(methods.providerInstallation[2].path, join(directory, 'relative-mirror'));
+  assert.equal(methods.providerInstallation[3].url.href, 'https://mirror.example.test/base/');
+  assert.equal(providerMethodMatches(methods.providerInstallation[0], 'registry.terraform.io/example/allowed'), true);
+  assert.equal(providerMethodMatches(methods.providerInstallation[0], 'registry.terraform.io/example/blocked'), false);
+  assert.equal(providerMethodMatches({ kind: 'direct', include: [], exclude: [] }, 'example/demo'), true);
+  assert.equal(normalizeProviderPattern('registry.terraform.io/example/demo'), 'registry.terraform.io/example/demo');
+  const absoluteMirror = join(directory, 'absolute-mirror');
+  const absolute = await load(`provider_installation {\n  filesystem_mirror {\n    path = ${JSON.stringify(absoluteMirror)}\n  }\n}`);
+  assert.equal(absolute.providerInstallation[0].path, absoluteMirror);
+  const missingVariablePath = await load('plugin_cache_dir = "$TERRAFORM_CLI_CONFIG_COVERAGE_MISSING"');
+  assert.equal(missingVariablePath.pluginCacheDirectory, directory);
+  assert.throws(() => normalizeProviderPattern('one/two/three/four'), /two or three path segments/);
 });
 
 test('loads credential files, honors environment credentials, and reports file failures', async (t) => {
@@ -140,4 +182,126 @@ test('covers credential helper lookup, JSON handling, and process errors', async
   await assert.rejects(runCredentialHelper(join(directory, 'missing-helper'), []), /Unable to start/);
   await assert.rejects(runCredentialHelper(process.execPath, ['-e', 'process.stdout.write("x".repeat(1024 * 1024 + 1))']), /exceeded 1 MiB/);
   assert.equal(homedir(), directory);
+});
+
+test('resolves Windows Terraform CLI paths and helper architecture', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'terraform-cli-config-windows-'));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const pluginDirectory = join(directory, 'terraform.d', 'plugins', 'windows_386');
+  await mkdir(pluginDirectory, { recursive: true });
+  await mkdir(join(directory, 'HashiCorp', 'Terraform', 'plugins'), { recursive: true });
+  await writeFile(join(pluginDirectory, 'terraform-credentials-fixture.exe'), 'fixture');
+
+  const environmentNames = ['APPDATA', 'HOME', 'USERPROFILE', 'TF_CLI_CONFIG_FILE'];
+  const previousEnvironment = new Map(environmentNames.map((name) => [name, process.env[name]]));
+  const originalPlatform = os.platform;
+  const originalArchitecture = os.arch;
+  try {
+    os.platform = () => 'win32';
+    os.arch = () => 'ia32';
+    syncBuiltinESMExports();
+    process.env.APPDATA = directory;
+    process.env.HOME = directory;
+    process.env.USERPROFILE = directory;
+    delete process.env.TF_CLI_CONFIG_FILE;
+
+    const configuration = await loadTerraformCliConfiguration(directory, directory);
+    const helper = await findCredentialHelper('fixture');
+    assert.equal(credentialsFilePath(), join(directory, 'terraform.d', 'credentials.tfrc.json'));
+    assert.deepEqual(configuration.impliedFilesystemMirrors, [
+      join(directory, 'terraform.d', 'plugins'),
+      join(directory, 'HashiCorp', 'Terraform', 'plugins'),
+    ]);
+    assert.equal(helper, join(pluginDirectory, 'terraform-credentials-fixture.exe'));
+
+    delete process.env.APPDATA;
+    await writeFile(join(directory, 'terraform.rc'), '');
+    const mirrorFallback = await loadTerraformCliConfiguration(directory, directory);
+    assert.deepEqual(mirrorFallback.impliedFilesystemMirrors, [
+      join(directory, 'terraform.d', 'plugins'),
+      join(directory, 'HashiCorp', 'Terraform', 'plugins'),
+    ]);
+    assert.equal(await findCredentialHelper('fixture'), join(pluginDirectory, 'terraform-credentials-fixture.exe'));
+    await writeFile(join(directory, 'terraform.rc'), 'provider_installation {\n  direct {}\n}\n');
+    const fallbackConfiguration = await loadTerraformCliConfiguration(directory, directory);
+    assert.equal(fallbackConfiguration.providerInstallation[0].kind, 'direct');
+    assert.equal(credentialsFilePath(), join(directory, 'terraform.d', 'credentials.tfrc.json'));
+  } finally {
+    os.platform = originalPlatform;
+    os.arch = originalArchitecture;
+    syncBuiltinESMExports();
+    for (const [name, value] of previousEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('rethrows provider mirror filesystem errors that are not missing paths', { skip: process.platform === 'win32' }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'terraform-cli-config-mirror-errors-'));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  await mkdir(join(directory, 'terraform.d'));
+  await symlink('plugins', join(directory, 'terraform.d', 'plugins'));
+  const environmentNames = ['HOME', 'USERPROFILE', 'APPDATA', 'TF_CLI_CONFIG_FILE'];
+  const previousEnvironment = new Map(environmentNames.map((name) => [name, process.env[name]]));
+  process.env.HOME = directory;
+  process.env.USERPROFILE = directory;
+  process.env.APPDATA = directory;
+  delete process.env.TF_CLI_CONFIG_FILE;
+  try {
+    await assert.rejects(loadTerraformCliConfiguration(directory, directory), (error) => error?.code === 'ELOOP');
+  } finally {
+    for (const [name, value] of previousEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('resolves macOS and XDG provider mirror paths', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'terraform-cli-config-mirrors-'));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const macHomePlugin = join(directory, '.terraform.d', 'plugins');
+  const macSecondPlugin = join(directory, 'Library', 'Application Support', 'io.terraform', 'plugins');
+  await mkdir(join(macHomePlugin, 'darwin_arm64'), { recursive: true });
+  await mkdir(macSecondPlugin, { recursive: true });
+  const macHelper = join(macHomePlugin, 'darwin_arm64', 'terraform-credentials-fixture');
+  await writeFile(macHelper, 'fixture');
+  await chmod(macHelper, 0o755);
+
+  const environmentNames = ['APPDATA', 'HOME', 'USERPROFILE', 'TF_CLI_CONFIG_FILE', 'XDG_DATA_HOME'];
+  const previousEnvironment = new Map(environmentNames.map((name) => [name, process.env[name]]));
+  const originalPlatform = os.platform;
+  const originalArchitecture = os.arch;
+  try {
+    process.env.APPDATA = directory;
+    process.env.HOME = directory;
+    process.env.USERPROFILE = directory;
+    delete process.env.TF_CLI_CONFIG_FILE;
+    delete process.env.XDG_DATA_HOME;
+
+    os.platform = () => 'darwin';
+    os.arch = () => 'arm64';
+    syncBuiltinESMExports();
+    const macConfiguration = await loadTerraformCliConfiguration(directory, directory);
+    assert.deepEqual(macConfiguration.impliedFilesystemMirrors, [macHomePlugin, macSecondPlugin]);
+    assert.equal(await findCredentialHelper('fixture'), join(macHomePlugin, 'darwin_arm64', 'terraform-credentials-fixture'));
+
+    os.platform = () => 'linux';
+    os.arch = originalArchitecture;
+    syncBuiltinESMExports();
+    const xdgPlugin = join(directory, 'xdg', 'terraform', 'plugins');
+    await mkdir(xdgPlugin, { recursive: true });
+    process.env.XDG_DATA_HOME = join(directory, 'xdg');
+    const xdgConfiguration = await loadTerraformCliConfiguration(directory, directory);
+    assert.deepEqual(xdgConfiguration.impliedFilesystemMirrors, [macHomePlugin, xdgPlugin]);
+  } finally {
+    os.platform = originalPlatform;
+    os.arch = originalArchitecture;
+    syncBuiltinESMExports();
+    for (const [name, value] of previousEnvironment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });

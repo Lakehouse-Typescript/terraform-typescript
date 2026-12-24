@@ -94,7 +94,6 @@ async function readState(location: LocalStateLocation) {
   if (result.diagnostics.length > 0) {
     throw new Error(result.diagnostics.map((diagnostic) => diagnostic.summary).join('\n'));
   }
-  if (!result.state) throw new Error(`State at ${JSON.stringify(location.filename)} could not be read.`);
   return result;
 }
 

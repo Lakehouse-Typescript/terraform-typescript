@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { signRegistryManifest } from './fixtures/signed-registry.mjs';
+import { writeZipArchive } from '../dist/files/zip-write.js';
+import { providersMirrorCommand } from '../dist/providers/mirror.js';
 
-function runMirrorCommand(args, cwd) {
+function runMirrorCommand(args, cwd, environment = {}) {
   const moduleUrl = new URL('../dist/providers/mirror.js', import.meta.url).href;
   const command = `import { providersMirrorCommand } from ${JSON.stringify(moduleUrl)}; process.exitCode = await providersMirrorCommand(process.argv.slice(1));`;
   const child = spawnSync(process.execPath, ['--input-type=module', '--eval', command, '--', ...args], {
     cwd,
     encoding: 'utf8',
+    env: { ...process.env, ...environment },
   });
   return {
     result: child.status ?? 1,
@@ -82,4 +87,94 @@ test('loads mirror variables and reports configuration diagnostics', async (t) =
   const invalid = runMirrorCommand(['mirror'], directory);
   assert.equal(invalid.result, 1);
   assert.match(invalid.output, /Expected closing brace/);
+});
+
+test('mirrors a required provider using registry metadata and verified checksums', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-mirror-command-copy-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const operatingSystem = platform() === 'win32' ? 'windows' : platform();
+  const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
+  writeFileSync(join(directory, 'main.tf'), `terraform {
+  required_providers {
+    example = {
+      source = "example/example"
+      version = "0.1.0"
+    }
+  }
+}
+`);
+  writeFileSync(join(directory, 'cli.tfrc'), '');
+  const archive = writeZipArchive(new Map([
+    [`terraform-provider-example_v0.1.0${operatingSystem === 'windows' ? '.exe' : ''}`, Buffer.from('provider package fixture')],
+  ]));
+  const checksum = createHash('sha256').update(archive).digest('hex');
+  const manifest = `${checksum}  example.zip\n`;
+  const signed = await signRegistryManifest(manifest);
+  const signatureUrl = 'https://packages.example.test/checksums.sig';
+  const sumsUrl = 'https://packages.example.test/checksums.txt';
+  const archiveUrl = 'https://packages.example.test/example.zip';
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const address = new URL(input).href;
+    if (address === 'https://registry.terraform.io/.well-known/terraform.json') {
+      return Response.json({ 'providers.v1': '/v1/' });
+    }
+    if (address === 'https://registry.terraform.io/v1/example/example/versions') {
+      return Response.json({ versions: [{
+        version: '0.1.0',
+        protocols: ['6.0'],
+        platforms: [{ os: operatingSystem, arch: architecture }],
+      }] });
+    }
+    if (address === `https://registry.terraform.io/v1/example/example/0.1.0/download/${operatingSystem}/${architecture}`) {
+      return Response.json({
+        filename: 'example.zip',
+        download_url: archiveUrl,
+        shasum: checksum,
+        shasums_url: sumsUrl,
+        shasums_signature_url: signatureUrl,
+        signing_keys: { gpg_public_keys: [{ ascii_armor: signed.publicKey }] },
+      });
+    }
+    if (address === archiveUrl) return new Response(archive);
+    if (address === sumsUrl) return new Response(manifest);
+    if (address === signatureUrl) return new Response(signed.signature);
+    throw new Error(`Unexpected provider registry request ${address}`);
+  });
+
+  const previousDirectory = process.cwd();
+  const previousCliConfig = process.env.TF_CLI_CONFIG_FILE;
+  const originalStdoutWrite = process.stdout.write;
+  let output = '';
+  process.chdir(directory);
+  process.env.TF_CLI_CONFIG_FILE = join(directory, 'cli.tfrc');
+  process.stdout.write = (value) => { output += String(value); return true; };
+  try {
+    const status = await providersMirrorCommand([
+      `-platform=${operatingSystem}_${architecture}`,
+      '-lock-file=false',
+      'output-mirror',
+    ], directory);
+    assert.equal(status, 0, output);
+    assert.match(output, /Mirrored 1 provider package for 1 provider/);
+    assert.equal(existsSync(join(directory, 'output-mirror', 'registry.terraform.io', 'example', 'example',
+      `terraform-provider-example_0.1.0_${operatingSystem}_${architecture}.zip`)), true);
+
+    const capturedWrite = process.stdout.write;
+    const capturedErrorWrite = process.stderr.write;
+    let errorOutput = '';
+    process.stdout.write = () => { throw 'mirror output stream failed'; };
+    process.stderr.write = (value) => { errorOutput += String(value); return true; };
+    try {
+      assert.equal(await providersMirrorCommand(['--help'], directory), 1);
+      assert.match(errorOutput, /Error creating provider mirror: mirror output stream failed/u);
+    } finally {
+      process.stdout.write = capturedWrite;
+      process.stderr.write = capturedErrorWrite;
+    }
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+    process.chdir(previousDirectory);
+    if (previousCliConfig === undefined) delete process.env.TF_CLI_CONFIG_FILE;
+    else process.env.TF_CLI_CONFIG_FILE = previousCliConfig;
+  }
 });

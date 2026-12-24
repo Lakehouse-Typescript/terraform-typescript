@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { readStateLocation } from '../dist/state/backend.js';
 import { acquireInmemStateLock, createInmemStateLocation, deleteInmemState, forceUnlockInmemState,
   initializeInmemState, listInmemWorkspaces, readInmemState, writeInmemState } from '../dist/state/inmem-backend.js';
 
@@ -39,6 +40,18 @@ test('shares in-memory states and locks within a process', async () => {
   assert.throws(() => deleteInmemState(first), /default/);
   assert.throws(() => createInmemStateLocation({ lock_id: 42 }, 'default'), /string/);
   await assert.rejects(acquireInmemStateLock(first, 'plan', -1), /timeout/);
+});
+
+test('returns diagnostics when an in-memory backend contains invalid state JSON', async () => {
+  const inmem = createInmemStateLocation({}, 'invalid-state-json');
+  const location = { workspace: inmem.workspace, filename: inmem.displayName, inmem };
+  writeInmemState(inmem, '{invalid state');
+
+  const result = await readStateLocation(location);
+  assert.equal(result.found, true);
+  assert.equal(result.source, '{invalid state');
+  assert.equal(result.state, undefined);
+  assert.ok(result.diagnostics.length > 0);
 });
 
 test('matches process-local CLI and lock behavior', (t) => {

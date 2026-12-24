@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { dependencyMatchesAddress, stateDependencyAddresses } from '../dist/state/dependencies.js';
+import { dependencyMatchesAddress, stateDependencyAddress, stateDependencyAddresses } from '../dist/state/dependencies.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -59,6 +59,8 @@ output "value" { value = terraform_data.inner.output }
 }
 
 test('state dependencies use configuration addresses', () => {
+  assert.equal(stateDependencyAddress('module.child[true].example_item.item'), undefined);
+  assert.equal(stateDependencyAddress('module.child["bad\\q"].example_item.item'), undefined);
   assert.deepEqual(stateDependencyAddresses([
     'module.parent["a"].module.child[0].data.example.item["key"]',
     'module.parent["b"].module.child[1].data.example.item[2]',

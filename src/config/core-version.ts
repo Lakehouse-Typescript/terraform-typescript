@@ -59,7 +59,8 @@ function parseCoreConstraints(value: string): CoreConstraint[] {
     const segments = match[2]!.split('.').map((segment) => BigInt(segment));
     if (segments.some((segment) => segment > (1n << 63n) - 1n)) throw new Error('Invalid version constraint.');
     const segmentCount = segments.length;
-    while (segments.length < 3) segments.push(0n);
+    const currentSegmentCount = TERRAFORM_CORE_VERSION.split('.').length;
+    while (segments.length < Math.max(3, currentSegmentCount)) segments.push(0n);
     return {
       operator: (match[1] ?? '=') as CoreConstraint['operator'],
       segments, segmentCount, prerelease: Boolean(match[3] || match[4]),
@@ -73,7 +74,7 @@ function satisfiesCoreConstraint(constraint: CoreConstraint): boolean {
   let comparison = 0;
   for (let index = 0; index < length; index += 1) {
     const left = current[index] ?? 0n;
-    const right = constraint.segments[index] ?? 0n;
+    const right = constraint.segments[index]!;
     if (left !== right) {
       comparison = left < right ? -1 : 1;
       break;
@@ -91,6 +92,6 @@ function satisfiesCoreConstraint(constraint: CoreConstraint): boolean {
       for (let index = 0; index < constraint.segmentCount - 1; index += 1) {
         if (current[index] !== constraint.segments[index]) return false;
       }
-      return (current[constraint.segments.length - 1] ?? 0n) >= constraint.segments.at(-1)!;
+      return current[constraint.segments.length - 1]! >= constraint.segments.at(-1)!;
   }
 }

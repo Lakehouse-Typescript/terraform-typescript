@@ -108,6 +108,7 @@ test('covers known collection, template, regex, and CIDR edge paths', async () =
   assert.equal(evaluate('coalescelist(null, var.values)', {
     values: unknownValue(unknownList),
   }).state, 'unknown');
+  assert.throws(() => evaluate('coalescelist([], [])'), /has no non-null arguments/);
   assert.throws(() => evaluate('coalescelist(1, var.values)', {
     values: unknownValue(unknownList),
   }), /arguments must be lists or tuples/);
@@ -193,4 +194,112 @@ test('covers known collection, template, regex, and CIDR edge paths', async () =
   await assert.rejects(withTerraformPlanEvaluation(async () => evaluate('bcrypt()')), /takes one or two arguments/);
   await assert.rejects(withTerraformPlanEvaluation(async () => evaluate('bcrypt(null)')), /does not accept a null password/);
   await assert.rejects(withTerraformPlanEvaluation(async () => evaluate('bcrypt("x", null)')), /cost must not be null/);
+});
+
+test('covers unknown templates, conversion boundaries, and malformed function inputs', () => {
+  assert.equal(evaluate('"${var.value}"', { value: unknownValue(stringType) }).state, 'unknown');
+  assert.equal(evaluate('"${null}"').state, 'null');
+  assert.equal(evaluate('abs(var.value)', { value: unknownValue(numberType) }).state, 'unknown');
+  assert.equal(evaluate('var.value ? 1 : 2', { value: unknownValue({ kind: 'bool' }) }).state, 'unknown');
+  assert.throws(() => evaluate('convert("word", number)'), /cannot be converted to number/u);
+  assert.throws(() => evaluate('format("%s", null)'), /null value cannot be formatted/u);
+  assert.throws(() => evaluate('format("%h", 1)'), /unsupported format verb/u);
+  assert.throws(() => evaluate('jsondecode("[")'), /JSON/u);
+  assert.throws(() => evaluate('regex("(", "x")'), /Invalid regular expression pattern/u);
+});
+
+test('formats Terraform string, boolean, integer, and floating-point verbs', () => {
+  for (const expression of [
+    'format("%v", 1)',
+    'format("%#v", { answer = 42 })',
+    'format("%s", "text")',
+    'format("%q", "text")',
+    'format("%t", true)',
+    'format("%b", 10)',
+    'format("%d", 10)',
+    'format("%o", 10)',
+    'format("%x", 255)',
+    'format("%X", 255)',
+    'format("%e", 12345)',
+    'format("%E", 0.00123)',
+    'format("%f", 0.1)',
+    'format("%g", 12345)',
+    'format("%G", 0.0000123)',
+    'format("%+08.2f", -1.25)',
+    'format("%-8.2f", 1.25)',
+    'format("% 8.2f", 1.25)',
+  ]) {
+    const result = evaluate(expression);
+    assert.equal(result.type.kind, 'string', expression);
+    assert.equal(result.state, 'known', expression);
+  }
+
+  assert.equal(evaluate('format("%#v", { answer = 42 })').value, '{"answer":42}');
+  assert.equal(evaluate('format("%+d", 3)').value, '+3');
+  assert.throws(() => evaluate('format("plain", 1)'), /too many arguments/u);
+  assert.throws(() => evaluate('format("%d")'), /not enough arguments/u);
+});
+
+test('covers custom function failures, object ordering, template branches, and numeric boundaries', () => {
+  const customCall = parseHclExpression('explode()');
+  assert.deepEqual(customCall.diagnostics, []);
+  assert.ok(customCall.expression);
+  assert.throws(() => evaluateExpression(customCall.expression, {
+    functions: { explode: () => { throw 'custom failure'; } },
+  }), /custom failure/u);
+
+  assert.equal(evaluate('format("%v", 0)').value, '0');
+  assert.equal(evaluate('format("%.0f", 1.5)').value, '2');
+  assert.equal(evaluate('format("%.3e", 1000)').value, '1.000e+03');
+  assert.equal(evaluate('format("%.4g", 0.0000123)').value, '1.23e-05');
+  assert.equal(evaluate('format("%.4g", 12.3)').value, '12.3');
+  assert.equal(evaluate('format("%#v", { z = 1, a = 2 })').value, '{"a":2,"z":1}');
+
+  assert.equal(evaluate('"%{ if true }yes%{ endif }"').value, 'yes');
+  assert.equal(evaluate('"%{ for key, value in { z = 1, a = 2 } }${key}${value}%{ endfor }"').value, 'a2z1');
+
+  assert.equal(evaluate('setunion([])').type.kind, 'set');
+  assert.equal(evaluate('setintersection([1], [1])').value[0].value.numerator, 1n);
+  assert.throws(() => evaluate('setunion([1], [true])'), /single compatible type/u);
+  assert.equal(evaluate('jsonencode({ z = 1, a = 2 })').value, '{"a":2,"z":1}');
+  assert.throws(() => evaluate('jsondecode("not-json")'), /JSON/u);
+});
+
+test('transposes known maps and rejects null or non-list entries', () => {
+  const transposed = evaluate('transpose({ z = ["shared", "z-only"], a = ["shared"], m = ["middle"] })');
+  assert.deepEqual([...transposed.value.keys()], ['middle', 'shared', 'z-only']);
+  assert.deepEqual(transposed.value.get('shared').value.map((item) => item.value), ['a', 'z']);
+  assert.equal(evaluate('transpose(var.value)', { value: unknownValue({ kind: 'map', elementType: { kind: 'list', elementType: stringType } }) }).state,
+    'unknown');
+  assert.throws(() => evaluate('transpose({ item = null })'), /null list/u);
+  assert.throws(() => evaluate('transpose({ item = [null] })'), /null strings/u);
+  assert.throws(() => evaluate('transpose({ item = "value" })'), /map of lists of strings/u);
+});
+
+test('covers empty collections, conversion fallbacks, and named regex captures', () => {
+  assert.deepEqual(evaluate('chunklist([], 0)').value, []);
+  assert.deepEqual(evaluate('chunklist(["a", "b"], 0)').value.map((chunk) => chunk.value.map((item) => item.value)), [['a', 'b']]);
+  assert.deepEqual(evaluate('concat([1], [2])').value.map((item) => item.value.numerator), [1n, 2n]);
+  assert.equal(evaluate('setproduct([1], ["a"])').type.kind, 'list');
+  assert.deepEqual(evaluate('values({ z = 1, a = 2 })').value.map((item) => item.value.numerator), [2n, 1n]);
+  assert.equal(evaluate('format("%#v", null)').value, 'null');
+  assert.equal(evaluate('format("%#v", { nested = var.value })', { value: unknownValue(stringType) }).state, 'unknown');
+  assert.equal(evaluate('regex("(?<word>a)", "a")').value.get('word').value, 'a');
+});
+
+test('handles nested template references, sensitive file paths, and wrapped function failures', () => {
+  const template = objectValue(new Map([['contents', stringValue('hello ${name}')]]));
+  assert.equal(evaluate('templatestring(var.templates.contents, { name = "world" })', { templates: template }).value,
+    'hello world');
+
+  assert.throws(() => evaluate('file(var.path)', {
+    path: stringValue('/tmp/terraform-sensitive-file-that-does-not-exist', true),
+  }), /no file exists at \(sensitive value\)/u);
+
+  const parsed = parseHclExpression('try(explode())');
+  assert.deepEqual(parsed.diagnostics, []);
+  assert.ok(parsed.expression);
+  assert.throws(() => evaluateExpression(parsed.expression, {
+    functions: { explode: () => { throw 'non-error failure'; } },
+  }), /non-error failure/u);
 });

@@ -309,6 +309,21 @@ function setPath(value, path, replacement) {
 test('accepts a complete saved plan and rejects malformed field shapes', () => {
   const plan = validPlan();
   assert.deepEqual(parseSavedPlan(JSON.stringify(plan)), plan);
+  const minimal = {
+    format_version: 1,
+    terraform_version: '1.0.0',
+    planning_mode: 'normal',
+    directory: '/tmp/project',
+    workspace: 'default',
+    state_file: '/tmp/project/terraform.tfstate',
+    prior_serial: '0',
+    prior_lineage: 'lineage',
+    changes: [],
+    outputs_changed: false,
+    changed: false,
+    resulting_state: '{}',
+  };
+  assert.deepEqual(parseSavedPlan(JSON.stringify(minimal)), minimal);
   for (const source of ['null', 'false', '"plan"', '[]']) {
     assert.throws(() => parseSavedPlan(source), /unsupported format/);
   }

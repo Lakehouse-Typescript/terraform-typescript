@@ -1098,7 +1098,7 @@ function asNumber(value: TerraformValue, expression: Expression): TerraformNumbe
   try {
     converted = convertValueToType(value, { kind: 'number' });
   } catch {
-    throw new EvaluationError(`Expected a number, got ${value.state === 'null' ? 'null' : value.type.kind}.`, expression.range);
+    throw new EvaluationError(`Expected a number, got ${value.type.kind}.`, expression.range);
   }
   if (converted.state !== 'known' || converted.type.kind !== 'number') {
     throw new EvaluationError(`Expected a number, got ${value.state === 'null' ? 'null' : value.type.kind}.`, expression.range);
@@ -1111,7 +1111,7 @@ function asBoolean(value: TerraformValue, expression: Expression): boolean {
   try {
     converted = convertValueToType(value, { kind: 'bool' });
   } catch {
-    throw new EvaluationError(`Expected a bool, got ${value.state === 'null' ? 'null' : value.type.kind}.`, expression.range);
+    throw new EvaluationError(`Expected a bool, got ${value.type.kind}.`, expression.range);
   }
   if (converted.state !== 'known' || converted.type.kind !== 'bool') {
     throw new EvaluationError(`Expected a bool, got ${value.state === 'null' ? 'null' : value.type.kind}.`, expression.range);
@@ -1171,7 +1171,6 @@ function commonType(left: TerraformType, right: TerraformType): TerraformType {
   if ((left.kind === 'list' || left.kind === 'set' || left.kind === 'map')
     && (right.kind === 'list' || right.kind === 'set' || right.kind === 'map')) {
     if (left.kind === 'map' || right.kind === 'map') {
-      if (left.kind !== 'map' || right.kind !== 'map') return dynamicType;
       return { kind: 'map', elementType: commonType(left.elementType, right.elementType) };
     }
     return {
@@ -1262,7 +1261,7 @@ function transposeFunction(value: TerraformValue, call: FunctionCallExpression):
   if (!isTerraformValueWhollyKnown(value)) return unknownValue(returnType, value.sensitive);
 
   const output = new Map<string, string[]>();
-  for (const [inputKey, inputValue] of [...argMap([value], 0, call)].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+  for (const [inputKey, inputValue] of sortedMapEntries(argMap([value], 0, call))) {
     if (inputValue.state === 'null') throw new Error('Input must not contain a null list.');
     if (inputValue.type.kind !== 'list' && inputValue.type.kind !== 'tuple') {
       throw new Error('Input must be a map of lists of strings.');
@@ -1276,8 +1275,7 @@ function transposeFunction(value: TerraformValue, call: FunctionCallExpression):
     }
   }
 
-  const entries = new Map([...output]
-    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+  const entries = new Map(sortedMapEntries(output)
     .map(([key, keys]) => [key, listValue(keys.map((item) => stringValue(item)))]));
   const result = mapValue(entries, value.sensitive);
   return { ...result, type: returnType };
@@ -1453,10 +1451,8 @@ function unknownFunctionResult(
   args: readonly TerraformValue[],
   call: FunctionCallExpression,
 ): TerraformValue | undefined {
-  const first = args[0];
-  if (!first) return undefined;
+  const first = args[0]!;
   if (name === 'format' || name === 'formatlist') {
-    if (args.length < 1) throw new EvaluationError(`Function ${name} requires at least one argument.`, call.range);
     if (first.state === 'unknown') {
       if (!['dynamic', 'string', 'number', 'bool'].includes(first.type.kind)) {
         throw new EvaluationError(`Function ${name} requires a string format argument.`, call.range);
@@ -1656,13 +1652,13 @@ function unknownFunctionResult(
         return unknownValue({ kind: 'bool' }, args.some((argument) => argument.sensitive));
       }
     case 'length': {
-      if (first.state !== 'unknown') return undefined;
+      if (args.length !== 1) throw new EvaluationError('Function length requires exactly one argument.', call.range);
       if (first.type.kind === 'tuple') return numberValue(BigInt(first.type.elements.length), isSensitiveMark(first));
       if (first.type.kind === 'object') return numberValue(BigInt(first.type.attributes.size), isSensitiveMark(first));
       return unknownValue({ kind: 'number' }, first.sensitive);
     }
     case 'keys': {
-      if (first.state !== 'unknown') return undefined;
+      if (args.length !== 1) throw new EvaluationError('Function keys requires exactly one argument.', call.range);
       if (first.type.kind === 'object') {
         const keys = [...first.type.attributes.keys()].sort().map((key) => stringValue(key));
         return tupleValue(keys, isSensitiveMark(first));
@@ -1671,7 +1667,7 @@ function unknownFunctionResult(
       return undefined;
     }
     case 'values': {
-      if (first.state !== 'unknown') return undefined;
+      if (args.length !== 1) throw new EvaluationError('Function values requires exactly one argument.', call.range);
       if (first.type.kind === 'object') {
         const values = [...first.type.attributes.values()].map((type) => unknownValue(type, isSensitiveMark(first)));
         return tupleValue(values, isSensitiveMark(first));
@@ -1693,7 +1689,6 @@ function unknownFunctionResult(
           return withSensitive(selected, isSensitiveMark(first) || key.sensitive || isSensitiveMark(selected));
         }
         if (defaultValue) return withSensitive(defaultValue, key.sensitive || isSensitiveMark(defaultValue));
-        return undefined;
       }
       if (first.type.kind === 'map') {
         candidates = [first.type.elementType];
@@ -1769,13 +1764,8 @@ function unknownFunctionResult(
     case 'coalescelist': {
       let selectionSensitive = false;
       let selectionEphemeral = false;
-      for (const argument of args) {
-        if (argument.state === 'unknown') {
-          return withEphemeral(
-            unknownValue(dynamicType, args.some(isSensitiveMark)),
-            args.some(containsEphemeralValue),
-          );
-        }
+      const firstUnknownIndex = args.findIndex((argument) => argument.state === 'unknown');
+      for (const argument of args.slice(0, firstUnknownIndex)) {
         if (argument.state === 'null') {
           selectionSensitive ||= isSensitiveMark(argument);
           selectionEphemeral ||= containsEphemeralValue(argument);
@@ -1793,7 +1783,10 @@ function unknownFunctionResult(
         selectionSensitive ||= isSensitiveMark(argument);
         selectionEphemeral ||= containsEphemeralValue(argument);
       }
-      return undefined;
+      return withEphemeral(
+        unknownValue(dynamicType, args.some(isSensitiveMark)),
+        args.some(containsEphemeralValue),
+      );
     }
     case 'tolist':
     case 'toset': {
@@ -1819,10 +1812,8 @@ function unknownFunctionResult(
     case 'setintersection':
     case 'setsubtract':
     case 'setunion': {
-      if (args.length === 0 || (name === 'setsubtract' && args.length !== 2)) {
-        throw new EvaluationError(name === 'setsubtract'
-          ? 'Function setsubtract requires exactly two arguments.'
-          : `Function ${name} requires at least one argument.`, call.range);
+      if (name === 'setsubtract' && args.length !== 2) {
+        throw new EvaluationError('Function setsubtract requires exactly two arguments.', call.range);
       }
       if (args.some((argument) => !sequenceElementTypes(argument.type))) return undefined;
       return unknownValue(
@@ -1831,6 +1822,7 @@ function unknownFunctionResult(
       );
     }
     case 'one': {
+      if (args.length !== 1) throw new EvaluationError('Function one requires exactly one argument.', call.range);
       if (first.type.kind === 'list' || first.type.kind === 'set') return unknownValue(first.type.elementType, first.sensitive);
       if (first.type.kind === 'tuple') {
         if (first.type.elements.length === 0) return nullValue(isSensitiveMark(first));
@@ -1909,9 +1901,7 @@ function evaluateCan(call: FunctionCallExpression, context: EvaluationContext): 
 }
 
 function argString(args: readonly TerraformValue[], index: number, call: FunctionCallExpression): string {
-  const value = args[index];
-  if (!value) throw new Error(`Missing argument ${index + 1}.`);
-  return toStringValue(value, call);
+  return toStringValue(args[index]!, call);
 }
 
 function moduleBaseDirectory(context: EvaluationContext): string {
@@ -1938,21 +1928,19 @@ function isTemplateStringReference(expression: Expression): boolean {
 }
 
 function argNumber(args: readonly TerraformValue[], index: number, call: FunctionCallExpression): TerraformNumber {
-  const value = args[index];
-  if (!value) throw new Error(`Missing argument ${index + 1}.`);
-  return asNumber(value, call);
+  return asNumber(args[index]!, call);
 }
 
 function argSequence(args: readonly TerraformValue[], index: number, call: FunctionCallExpression): readonly TerraformValue[] {
-  const value = args[index];
-  if (!value) throw new Error(`Missing argument ${index + 1}.`);
-  return asSequence(value, call);
+  return asSequence(args[index]!, call);
 }
 
 function argMap(args: readonly TerraformValue[], index: number, call: FunctionCallExpression): ReadonlyMap<string, TerraformValue> {
-  const value = args[index];
-  if (!value) throw new Error(`Missing argument ${index + 1}.`);
-  return asMap(value, call);
+  return asMap(args[index]!, call);
+}
+
+function sortedMapEntries<T>(values: ReadonlyMap<string, T>): [string, T][] {
+  return [...values.keys()].sort().map((key): [string, T] => [key, values.get(key)!]);
 }
 
 interface TerraformFormatVerb {
@@ -2309,8 +2297,8 @@ function terraformFloatPrecision(value: TerraformNumber): TerraformNumber {
 
 function trimTerraformFloatZeros(value: string): string {
   const [mantissa, exponent] = value.split(/[eE]/u);
-  const trimmed = mantissa?.includes('.') ? mantissa.replace(/0+$/u, '').replace(/\.$/u, '') : mantissa;
-  return exponent === undefined ? trimmed ?? value : `${trimmed ?? ''}e${exponent}`;
+  const trimmed = mantissa!.includes('.') ? mantissa!.replace(/0+$/u, '').replace(/\.$/u, '') : mantissa!;
+  return exponent === undefined ? trimmed : `${trimmed}e${exponent}`;
 }
 
 function padTerraformFormatString(verb: TerraformFormatVerb, value: string): string {
@@ -2334,8 +2322,7 @@ function terraformFormatJson(value: TerraformValue): string {
     case 'list':
     case 'set': return `[${(value.value as readonly TerraformValue[]).map(terraformFormatJson).join(',')}]`;
     case 'object':
-    case 'map': return `{${[...(value.value as ReadonlyMap<string, TerraformValue>)]
-      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    case 'map': return `{${sortedMapEntries(value.value as ReadonlyMap<string, TerraformValue>)
       .map(([key, item]) => `${terraformJsonQuote(key)}:${terraformFormatJson(item)}`)
       .join(',')}}`;
     case 'dynamic':
@@ -3136,7 +3123,7 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     if (sets.some((set) => set.some((item) => item.state === 'unknown'))) {
       return unknownValue({ kind: 'set', elementType }, args.some((argument) => argument.sensitive));
     }
-    const first = sets[0] ?? [];
+    const first = sets[0]!;
     const intersection = first.filter((item) => sets.slice(1).every((set) => set.some((other) => terraformValuesEqual(item, other))));
     return typedSet(intersection, elementType, args.some((argument) => argument.sensitive));
   },
@@ -3146,8 +3133,8 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
     if (sets.some((set) => set.some((item) => item.state === 'unknown'))) {
       return unknownValue({ kind: 'set', elementType }, args.some((argument) => argument.sensitive));
     }
-    const left = sets[0] ?? [];
-    const right = sets[1] ?? [];
+    const left = sets[0]!;
+    const right = sets[1]!;
     return typedSet(left.filter((item) => !right.some((other) => terraformValuesEqual(item, other))), elementType, args.some((argument) => argument.sensitive));
   },
   setunion(args, call) {
@@ -3346,7 +3333,7 @@ const builtins: Readonly<Record<string, TerraformFunction>> = {
   values(args, call) {
     requireArity(args, 1);
     const input = args[0]!;
-    const values = [...argMap(args, 0, call)].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    const values = sortedMapEntries(argMap(args, 0, call))
       .map(([, value]) => value);
     return input.type.kind === 'map'
       ? { ...listValue(values, isSensitiveMark(input)), type: { kind: 'list', elementType: input.type.elementType } }
@@ -3524,7 +3511,7 @@ function terraformRegexResultType(regex: CompiledTerraformRegex): TerraformType 
 }
 
 function regexValueForMatch(regex: CompiledTerraformRegex, match: RegExpExecArray): TerraformValue {
-  if (regex.captureNames.length === 0) return stringValue(match[0] ?? '');
+  if (regex.captureNames.length === 0) return stringValue(match[0]!);
   const captureValue = (value: string | undefined): TerraformValue => value === undefined
     ? { type: { kind: 'string' }, state: 'null', sensitive: false }
     : stringValue(value);

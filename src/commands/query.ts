@@ -177,7 +177,8 @@ function identityString(value: TerraformValue): string {
   if (value.state === 'null') return '<null>';
   if (value.state === 'unknown') return '<unknown>';
   if (value.type.kind !== 'object' && value.type.kind !== 'map') return '<unknown type>';
-  const entries = [...value.value as ReadonlyMap<string, TerraformValue>].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const values = value.value as ReadonlyMap<string, TerraformValue>;
+  const entries = [...values.keys()].sort().map((key): [string, TerraformValue] => [key, values.get(key)!]);
   if (!entries.length) return '<empty>';
   return entries.map(([name, child]) => `${name}=${identityPart(child)}`).join(',');
 }

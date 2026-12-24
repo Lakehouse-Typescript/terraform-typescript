@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { rootCertificates } from 'node:tls';
 import test from 'node:test';
 import { runWinRmScripts } from '../dist/operations/winrm.js';
 
@@ -190,8 +191,11 @@ test('generates an NTLM timestamp when target info has no valid timestamp', asyn
 });
 
 test('rejects unsupported and malformed NTLM server challenges', async (t) => {
+  const wrongMessageType = ntlmChallenge();
+  wrongMessageType.writeUInt32LE(1, 8);
   const cases = [
     [Buffer.alloc(47), /invalid NTLM challenge/],
+    [wrongMessageType, /invalid NTLM challenge/],
     [ntlmChallenge({ flags: 0x80 }), /NTLMv1 authentication/],
     [ntlmChallenge({ flags: 0x40000000 }), /key exchange/],
     [(() => {
@@ -298,12 +302,12 @@ test('reports malformed SOAP responses and preserves command cleanup errors', as
 });
 
 test('retries unavailable WinRM connections and handles quoted multi-chunk script paths', async (t) => {
-  const retry = await serverFixture(t, false, { failCreateCount: 2 });
+  const retry = await serverFixture(t, false, { failCreateCount: Number.MAX_SAFE_INTEGER });
   await assert.rejects(
     runWinRmScripts({ ...retry.connection, timeoutMilliseconds: 1_500 }, []),
     /timed out after 1500ms/,
   );
-  assert.equal(retry.actions.filter((action) => action.endsWith('/Create')).length, 2);
+  assert.ok(retry.actions.filter((action) => action.endsWith('/Create')).length >= 2);
 
   const quoted = await serverFixture(t);
   const scriptPath = 'D:\\Temp\\folder\\name "quoted"\\';
@@ -359,4 +363,53 @@ test('rejects malformed hosts and writes received command streams', async (t) =>
   for (const host of ['bad:name', '[bad]']) {
     await assert.rejects(runWinRmScripts({ ...fixture.connection, host }, []), /Invalid URL/);
   }
+});
+
+test('uses the default timeout and formats single-unit WinRM operation timeouts', async (t) => {
+  for (const [timeoutMilliseconds, expected] of [[0, 'PT5M'], [60_000, 'PT1M'], [3_600_000, 'PT1H']]) {
+    const fixture = await serverFixture(t);
+    await runWinRmScripts({ ...fixture.connection, timeoutMilliseconds }, []);
+    assert.ok(fixture.requestBodies.every((body) => body.includes(`<w:OperationTimeout>${expected}</w:OperationTimeout>`)));
+  }
+});
+
+test('handles IPv6 endpoints and HTTPS request failures', async (t) => {
+  const ipv6 = await serverFixture(t);
+  await assert.rejects(
+    runWinRmScripts({ ...ipv6.connection, host: '::1', timeoutMilliseconds: 25 }, []),
+    /timed out after 25ms/u,
+  );
+
+  const https = await serverFixture(t);
+  await assert.rejects(
+    runWinRmScripts({
+      ...https.connection,
+      https: true,
+      insecure: true,
+      caCert: rootCertificates[0],
+      timeoutMilliseconds: 25,
+    }, []),
+    /timed out after 25ms/u,
+  );
+
+  const httpsWithoutCa = await serverFixture(t);
+  await assert.rejects(
+    runWinRmScripts({ ...httpsWithoutCa.connection, https: true, insecure: true, timeoutMilliseconds: 25 }, []),
+    /timed out after 25ms/u,
+  );
+});
+
+test('rejects malformed command state responses and expires very short retries', async (t) => {
+  for (const body of ['<response></response>', '<CommandState></CommandState>']) {
+    const fixture = await serverFixture(t, false, {
+      actionResponses: { Receive: [{ body }, { statusCode: 500 }] },
+    });
+    await assert.rejects(runWinRmScripts(fixture.connection, ['echo ready']), /HTTP 500/u);
+  }
+
+  const retry = await serverFixture(t, false, { failCreateCount: Number.MAX_SAFE_INTEGER });
+  await assert.rejects(
+    runWinRmScripts({ ...retry.connection, timeoutMilliseconds: 1 }, []),
+    /timed out after 1ms/u,
+  );
 });

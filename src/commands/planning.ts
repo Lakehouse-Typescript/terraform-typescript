@@ -217,8 +217,8 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
           await copyLegacyState(location, output, currentState.source, backup);
           if (jsonUi) {
             const parsedState = parseStateFile(resultingState, plan.state_file);
-            if (parsedState.diagnostics.length || !parsedState.state) return printDiagnostics(parsedState.diagnostics, true);
-            process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state));
+            if (parsedState.diagnostics.length) return printDiagnostics(parsedState.diagnostics, true);
+            process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state!));
           } else {
             process.stdout.write('Apply complete! No changes were made.\n');
           }
@@ -227,8 +227,8 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
         const appliedState = await applyPlanAndPersist(plan, executionState, workspace, resultingState, output, rootVariables, jsonUi, options.parallelism, backup, options.compactWarnings);
         if (!plan.changed) await copyLegacyState(location, output, appliedState, backup);
         const parsedState = parseStateFile(appliedState, plan.state_file);
-        if (parsedState.diagnostics.length || !parsedState.state) return printDiagnostics(parsedState.diagnostics, jsonUi);
-        if (jsonUi) process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state));
+        if (parsedState.diagnostics.length) return printDiagnostics(parsedState.diagnostics, jsonUi);
+        if (jsonUi) process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state!));
         else printApplyComplete(plan);
         return 0;
       } finally {
@@ -248,8 +248,8 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
     if (unchanged && !options.stateOutPath) {
       if (jsonUi) {
         const parsedState = parseStateFile(plan.resulting_state, plan.state_file);
-        if (parsedState.diagnostics.length || !parsedState.state) return printDiagnostics(parsedState.diagnostics, true);
-        process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state));
+        if (parsedState.diagnostics.length) return printDiagnostics(parsedState.diagnostics, true);
+        process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state!));
       } else {
         process.stdout.write('Apply complete! No changes were made.\n');
       }
@@ -283,8 +283,8 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
       const appliedState = await applyPlanAndPersist(plan, stateResult.state, workspace, plannedState, output, rootVariables, jsonUi, options.parallelism, backup, options.compactWarnings);
       if (!plan.changed) await copyLegacyState(location, output, appliedState, backup);
       const parsedState = parseStateFile(appliedState, plan.state_file);
-      if (parsedState.diagnostics.length || !parsedState.state) return printDiagnostics(parsedState.diagnostics, jsonUi);
-      if (jsonUi) process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state));
+      if (parsedState.diagnostics.length) return printDiagnostics(parsedState.diagnostics, jsonUi);
+      if (jsonUi) process.stdout.write(renderApplyTerraformUiOutput(plan, parsedState.state!));
       else printApplyComplete(plan);
       return 0;
     } finally {
@@ -372,8 +372,8 @@ export async function showCommand(args: readonly string[] = []): Promise<number>
         return 0;
       }
       const parsed = parseStateFile(source, filename);
-      if (parsed.diagnostics.length || !parsed.state) return printDiagnostics(parsed.diagnostics);
-      process.stdout.write(await renderShownState(parsed.state, options.directory, json));
+      if (parsed.diagnostics.length) return printDiagnostics(parsed.diagnostics);
+      process.stdout.write(await renderShownState(parsed.state!, options.directory, json));
       return 0;
     }
     const loaded = await loadConfiguration(options.directory);
@@ -734,10 +734,10 @@ export async function applyTestExecutionPlan(
     const applied = await applyPlanAndPersist(plan, current.state, location.workspace, resulting, location,
       await resolveSavedPlanVariables(plan, options), undefined, parallelism);
     const parsed = parseStateFile(applied, location.filename);
-    if (parsed.diagnostics.length > 0 || !parsed.state) {
+    if (parsed.diagnostics.length > 0) {
       throw new PlanningError(parsed.diagnostics.map((diagnostic) => formatDiagnostic(diagnostic)).join('\n') || 'Unable to read applied test state.');
     }
-    return parsed.state;
+    return parsed.state!;
   } finally {
     await releaseLock();
   }
@@ -1499,7 +1499,7 @@ function validateForceReplaceRequests(plan: ExecutionPlan, addresses: readonly s
   }
 }
 
-async function resolveSavedPlanVariables(
+export async function resolveSavedPlanVariables(
   plan: ExecutionPlan,
   options: CommandOptions,
   native = false,
@@ -1573,7 +1573,6 @@ async function resolveSavedPlanVariables(
     if (ephemeralNames.includes(name)) continue;
     const expected = normalizedPlanned.get(name);
     const current = currentVariables.get(name);
-    if (!expected && !current) continue;
     if (!expected || !current || !terraformValuesEqual(expected, current)) {
       throw new PlanningError(`Cannot change variable ${JSON.stringify(name)} when applying a saved plan.`);
     }

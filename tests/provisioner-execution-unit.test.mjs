@@ -130,6 +130,53 @@ test('runs local-exec with its environment, working directory, interpreter and s
   assert.equal(readFileSync(join(directory, 'work/result.txt'), 'utf8'), 'from-environment:self-value');
 });
 
+test('uses the default local shell and reports signal-terminated commands', { skip: process.platform === 'win32' }, async (t) => {
+  const directory = makeDirectory(t);
+  const output = join(directory, 'default-shell.txt');
+  await runResource(directory, resourceSource(`provisioner "local-exec" {\n  command = ${JSON.stringify(`printf ready > ${output}`)}\n}`));
+  assert.equal(readFileSync(output, 'utf8'), 'ready');
+
+  const terminated = localExec("process.kill(process.pid, 'SIGTERM')", { quiet: true });
+  await assert.rejects(
+    runResource(directory, resourceSource(terminated)),
+    /The local command ended after SIGTERM/u,
+  );
+});
+
+test('uses the configured Windows command interpreter and argument form', async (t) => {
+  const directory = makeDirectory(t);
+  const received = join(directory, 'windows-shell-args.txt');
+  const shell = join(directory, 'command-interpreter');
+  writeFileSync(shell, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(received)}\n`, { mode: 0o755 });
+
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  const previousComSpec = process.env.ComSpec;
+  Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+  process.env.ComSpec = shell;
+  try {
+    await runResource(directory, resourceSource('provisioner "local-exec" { command = "echo windows" }'));
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+    if (previousComSpec === undefined) delete process.env.ComSpec;
+    else process.env.ComSpec = previousComSpec;
+  }
+
+  assert.equal(readFileSync(received, 'utf8'), '/C\necho windows\n');
+
+  Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+  delete process.env.ComSpec;
+  try {
+    await assert.rejects(
+      runResource(directory, resourceSource('provisioner "local-exec" { command = "echo windows" }')),
+      /cmd\.exe/u,
+    );
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+    if (previousComSpec === undefined) delete process.env.ComSpec;
+    else process.env.ComSpec = previousComSpec;
+  }
+});
+
 test('honors local-exec when and on_failure settings', async (t) => {
   const directory = makeDirectory(t);
   const output = join(directory, 'continued.txt');
@@ -223,6 +270,22 @@ test('rejects file provisioners that supply both source and content at execution
   await assert.rejects(
     runResource(directory, resourceSource(file, connectionBlock('host = "example.test"'))),
     /file provisioner for terraform_data\.example failed: The file provisioner requires exactly one of source or content\./,
+  );
+});
+
+test('rejects empty file provisioner destinations and sources before transport setup', async (t) => {
+  const directory = makeDirectory(t);
+  const connection = connectionBlock('host = "example.test"');
+  const emptyDestination = provisionerBlock('file', 'content = "contents"', 'destination = ""');
+  const emptySource = provisionerBlock('file', 'source = ""', 'destination = "/remote/file"');
+
+  await assert.rejects(
+    runResource(directory, resourceSource(emptyDestination, connection)),
+    /file provisioner for terraform_data\.example failed: The file provisioner destination must be non-empty\./u,
+  );
+  await assert.rejects(
+    runResource(directory, resourceSource(emptySource, connection)),
+    /file provisioner for terraform_data\.example failed: The file provisioner source must be non-empty\./u,
   );
 });
 

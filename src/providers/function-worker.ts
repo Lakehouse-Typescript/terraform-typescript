@@ -103,7 +103,7 @@ async function handle(request: CallRequest | { readonly operation: 'close' }): P
   const value = decodeDynamicValue(result as ProtocolDynamicValue, returnType);
   if (request.args.every(isWhollyKnown)) {
     const resultKey = key + '\0' + request.name + '\0'
-      + argumentsToSend.map((arg) => Buffer.from(arg.msgpack ?? []).toString('base64')).join('.');
+      + argumentsToSend.map((arg) => Buffer.from(arg.msgpack!).toString('base64')).join('.');
     const previous = previousResults.get(resultKey);
     if (previous && !terraformValuesEqual(previous, value)) {
       throw new Error('Provider function returned inconsistent results for the same arguments.');

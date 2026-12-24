@@ -7,10 +7,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { loadConfiguration } from '../dist/config/loader.js';
+import { applyProviderExecutionPlan } from '../dist/operations/provider-apply.js';
 import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
 import { hashDirectory } from '../dist/providers/package-hash.js';
 import { objectValue, stringValue } from '../dist/runtime/value.js';
-import { buildProviderModuleExecutionPlan } from '../dist/modules/planning.js';
+import { buildModuleExecutionPlan, buildProviderModuleExecutionPlan } from '../dist/modules/planning.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -117,6 +118,44 @@ output "computed" { value = upper(var.name) }
   assert.equal(plan.terraform_data_operations?.length, 1);
 });
 
+test('forwards explicit provider planning options through root and child modules', async (t) => {
+  const project = await fixture(t, `module "child" {
+  source = "./child"
+  name = "passed"
+}
+output "selected" { value = module.child.name }
+`, `variable "name" { type = string }
+output "name" { value = var.name }
+`);
+  let rootScope;
+  let rootOutputs;
+  const moduleScopes = new Map();
+  const plan = await buildProviderModuleExecutionPlan({
+    ...project.options,
+    cliVariableNames: new Set(['unused']),
+    queryListValues: objectValue(new Map()),
+    includeExecutionScope: true,
+    parallelism: 2,
+    forceReplaceAddresses: [],
+    onRootScope: (scope) => { rootScope = scope; },
+    onRootOutputs: (outputs) => { rootOutputs = outputs; },
+    onModuleScope: (address, scope) => { moduleScopes.set(address, scope); },
+    onDataRead: () => {},
+    nativeResourceChanges: new Map(),
+    nativeDataChanges: new Map(),
+    deferEphemeralResources: true,
+    testMockProviders: new Map(),
+    testProviderMappings: [],
+    testRunValues: new Map(),
+    testVariableValues: new Map(),
+  });
+
+  assert.ok(rootScope);
+  assert.equal(rootOutputs.get('selected').value.value, 'passed');
+  assert.ok(moduleScopes.has('module.child'));
+  assert.equal(plan.provider_module_outputs?.length, 1);
+});
+
 test('propagates parent resource dependencies into child resource operations', async (t) => {
   const project = await fixture(t, `resource "terraform_data" "parent" { input = "parent" }
 module "child" {
@@ -134,6 +173,125 @@ resource "terraform_data" "item" {
   const childOperation = plan.terraform_data_operations?.find((operation) => operation.module_address === 'module.child');
   assert.ok(childOperation);
   assert.ok(childOperation.dependencies.includes('terraform_data.parent'));
+});
+
+test('provider configuration dependencies select evaluated resource instance keys', { skip }, async (t) => {
+  const project = await fixture(t, `terraform {
+  required_providers { example = { source = "example/example", version = "0.1.0" } }
+}
+provider "example" {
+  token = terraform_data.bootstrap[1].output
+}
+provider "example" {
+  alias = "keyed"
+  token = terraform_data.keyed["east"].output
+}
+provider "example" {
+  alias = "sensitive"
+  token = terraform_data.bootstrap[sensitive(1)].output
+}
+resource "terraform_data" "bootstrap" {
+  count = 2
+  input = count.index
+}
+resource "terraform_data" "keyed" {
+  for_each = { east = "e", west = "w" }
+  input = each.value
+}
+resource "example_item" "item" { name = "one" }
+resource "example_item" "keyed" {
+  provider = example.keyed
+  name = "two"
+}
+resource "example_item" "sensitive" {
+  provider = example.sensitive
+  name = "three"
+}
+module "child" { source = "./child" }
+`, `terraform {
+  required_providers { example = { source = "example/example", version = "0.1.0" } }
+}
+`);
+  const os = platform() === 'win32' ? 'windows' : platform();
+  const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
+  const mirror = join(project.directory, 'mirror');
+  const providerDirectory = join(mirror, 'registry.terraform.io', 'example', 'example', '0.1.0', `${os}_${architecture}`);
+  mkdirSync(providerDirectory, { recursive: true });
+  const quote = (value) => value.replaceAll("'", "'\\''");
+  const executable = `terraform-provider-example_v0.1.0${os === 'windows' ? '.exe' : ''}`;
+  writeFileSync(join(providerDirectory, executable),
+    `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(identityProvider)}' "$@"\n`, { mode: 0o755 });
+  const initialized = spawnSync(process.execPath, [cli, 'init', '-input=false', `-plugin-dir=${mirror}`], {
+    cwd: project.directory,
+    encoding: 'utf8',
+    env: { ...process.env, CHECKPOINT_DISABLE: '1', TF_IN_AUTOMATION: '1', NO_COLOR: '1' },
+  });
+  assert.ifError(initialized.error);
+  assert.equal(initialized.status, 0, initialized.stdout + initialized.stderr);
+
+  const plan = await buildProviderModuleExecutionPlan(project.options);
+  const operations = plan.provider_operations?.filter((item) => item.type_name === 'example_item');
+  assert.equal(operations?.length, 3);
+  const operation = operations.find((item) => item.resource_name === 'item');
+  const keyedOperation = operations.find((item) => item.resource_name === 'keyed');
+  const sensitiveOperation = operations.find((item) => item.resource_name === 'sensitive');
+  assert.ok(operation);
+  assert.ok(keyedOperation);
+  assert.ok(sensitiveOperation);
+  assert.ok(operation.dependencies.includes('terraform_data.bootstrap[1]'));
+  assert.ok(!operation.dependencies.includes('terraform_data.bootstrap[0]'));
+  assert.ok(keyedOperation.dependencies.includes('terraform_data.keyed["east"]'));
+  assert.ok(!keyedOperation.dependencies.includes('terraform_data.keyed["west"]'));
+  assert.ok(sensitiveOperation.dependencies.includes('terraform_data.bootstrap[0]'));
+  assert.ok(sensitiveOperation.dependencies.includes('terraform_data.bootstrap[1]'));
+});
+
+test('plans deletion of provider resources from a removed child module', { skip }, async (t) => {
+  const project = await fixture(t, `terraform {
+  required_providers { example = { source = "example/example", version = "0.1.0" } }
+}
+provider "example" { token = "root" }
+module "child" { source = "./child" }
+`, `terraform {
+  required_providers { example = { source = "example/example", version = "0.1.0" } }
+}
+resource "example_item" "item" { name = "one" }
+`);
+  const os = platform() === 'win32' ? 'windows' : platform();
+  const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
+  const mirror = join(project.directory, 'mirror');
+  const providerDirectory = join(mirror, 'registry.terraform.io', 'example', 'example', '0.1.0', `${os}_${architecture}`);
+  mkdirSync(providerDirectory, { recursive: true });
+  const quote = (value) => value.replaceAll("'", "'\\''");
+  const executable = `terraform-provider-example_v0.1.0${os === 'windows' ? '.exe' : ''}`;
+  writeFileSync(join(providerDirectory, executable),
+    `#!/bin/sh\nexec '${quote(process.execPath)}' '${quote(identityProvider)}' "$@"\n`, { mode: 0o755 });
+  const initialized = spawnSync(process.execPath, [cli, 'init', '-input=false', `-plugin-dir=${mirror}`], {
+    cwd: project.directory,
+    encoding: 'utf8',
+    env: { ...process.env, CHECKPOINT_DISABLE: '1', TF_IN_AUTOMATION: '1', NO_COLOR: '1' },
+  });
+  assert.ifError(initialized.error);
+  assert.equal(initialized.status, 0, initialized.stdout + initialized.stderr);
+
+  const initial = await buildProviderModuleExecutionPlan(project.options);
+  const appliedState = await applyProviderExecutionPlan(initial, project.state, async () => {});
+  const saved = parseStateFile(appliedState);
+  assert.deepEqual(saved.diagnostics, []);
+  assert.ok(saved.state?.resources.some((resource) => resource.module === 'module.child'));
+
+  writeFileSync(join(project.directory, 'main.tf'), `terraform {
+  required_providers { example = { source = "example/example", version = "0.1.0" } }
+}
+provider "example" { token = "root" }
+`);
+  project.root.configuration = await loadConfiguration(project.directory);
+  project.root.children = [];
+  const removed = await buildProviderModuleExecutionPlan({ ...project.options, state: saved.state });
+  const deletion = removed.provider_operations?.find((operation) =>
+    operation.module_address === 'module.child' && operation.action === 'delete');
+  assert.ok(deletion);
+  assert.ok(removed.changes.some((change) => change.address === 'module.child.example_item.item' && change.action === 'delete'));
 });
 
 test('accepts child destroy planning without evaluating missing required inputs', async (t) => {
@@ -622,4 +780,32 @@ test('rejects saved provider and data-source changes absent from module configur
     ...project.options,
     nativeDataChanges: new Map([['data.example_lookup.missing', {}]]),
   }), /data sources that are not represented by the configuration/);
+});
+
+test('cleans removed child terraform_data and preserves it during refresh-only planning', async (t) => {
+  const project = await fixture(t, `module "child" {
+  source = "./child"
+  name = "one"
+}
+`, `variable "name" { type = string }
+resource "terraform_data" "item" { input = var.name }
+`);
+  const initial = buildModuleExecutionPlan(project.options);
+  const priorState = parseStateFile(initial.resulting_state).state;
+  assert.ok(priorState);
+  assert.ok(priorState.resources.some((resource) => resource.module === 'module.child' && resource.type === 'terraform_data'));
+
+  project.root.children = [];
+  const removed = await buildProviderModuleExecutionPlan({ ...project.options, state: priorState });
+  assert.ok(removed.terraform_data_operations?.some((operation) =>
+    operation.module_address === 'module.child' && operation.action === 'delete'));
+
+  const refreshed = await buildProviderModuleExecutionPlan({
+    ...project.options,
+    state: priorState,
+    refreshOnly: true,
+  });
+  assert.ok(!refreshed.terraform_data_operations?.some((operation) =>
+    operation.module_address === 'module.child' && operation.action === 'delete'));
+  assert.ok(parseStateFile(refreshed.resulting_state).state?.resources.some((resource) => resource.module === 'module.child'));
 });

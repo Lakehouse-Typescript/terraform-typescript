@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,9 +22,10 @@ test('requires the project provider package to match its lock', async (t) => {
   const os = platform() === 'win32' ? 'windows' : platform();
   const cpu = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
   const packageDir = join(directory, '.terraform', 'providers', ...source.split('/'), '1.0.0', `${os}_${cpu}`);
-  mkdirSync(packageDir, { recursive: true });
+  mkdirSync(join(packageDir, 'nested'), { recursive: true });
   const executable = join(packageDir, 'terraform-provider-demo_v1.0.0' + (os === 'windows' ? '.exe' : ''));
   writeFileSync(executable, 'provider fixture', { mode: 0o755 });
+  writeFileSync(join(packageDir, 'nested', 'metadata.json'), '{}');
   await assert.rejects(findVerifiedInstalledProvider(directory, source), /no dependency lock entry/);
   const hash = await hashDirectory(packageDir);
   const lock = (version, checksum) => writeFileSync(join(directory, '.terraform.lock.hcl'),
@@ -102,4 +103,15 @@ test('keeps unverified cache entries out of provider locks', async (t) => {
   const original = (await readLockedProviderSelections(directory)).get(source).hashes;
   await lockProviderRequirements(requirements, { ...options, enablePluginCache: true });
   assert.deepEqual((await readLockedProviderSelections(directory)).get(source).hashes, original);
+});
+
+test('rejects provider package symlinks while hashing', { skip: platform() === 'win32' }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-package-link-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const target = join(directory, 'target.txt');
+  const packageDir = join(directory, 'package');
+  mkdirSync(packageDir);
+  writeFileSync(target, 'outside package');
+  symlinkSync(target, join(packageDir, 'linked.txt'));
+  await assert.rejects(hashDirectory(packageDir), /unsupported filesystem entry/u);
 });

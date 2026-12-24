@@ -285,3 +285,77 @@ test('StackRemote reports timeout and structured or unreadable API error respons
   await assert.rejects(new StackRemote('app.terraform.io', 'test-token').read('stacks/stack-123'),
     /HTTP 422\./);
 });
+
+test('StackRemote validates resource documents, list pagination, and project lookups', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let handler = async () => Response.json({ data: { id: 'stack-1' } });
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    if (url.pathname === '/.well-known/terraform.json') {
+      return Response.json({ 'tfe.v2': 'https://app.terraform.io/api/v2' });
+    }
+    return handler(url, options);
+  };
+
+  const remote = () => new StackRemote('app.terraform.io', 'test-token');
+  const valid = await remote().read('stacks/stack-1');
+  assert.equal(valid.type, '');
+  assert.deepEqual(valid.attributes, {});
+  assert.deepEqual(valid.relationships, {});
+
+  handler = async () => Response.json({});
+  await assert.rejects(remote().read('stacks/stack-1'), /invalid Stack response/u);
+  handler = async () => Response.json({ data: { id: '' } });
+  await assert.rejects(remote().read('stacks/stack-1'), /invalid Stack resource/u);
+
+  handler = async () => Response.json({ data: {} });
+  await assert.rejects(remote().list('stacks'), /invalid Stack resource list/u);
+  handler = async () => Response.json({ data: [], meta: { pagination: { 'next-page': Number.MAX_SAFE_INTEGER + 1 } } });
+  await assert.rejects(remote().list('stacks'), /invalid pagination/u);
+  let pageCalls = 0;
+  handler = async () => {
+    pageCalls += 1;
+    return Response.json({ data: [], meta: { pagination: { 'next-page': 2 } } });
+  };
+  await assert.rejects(remote().list('stacks'), /invalid pagination/u);
+  assert.equal(pageCalls, 2);
+
+  handler = async () => Response.json({ data: [] });
+  await assert.rejects(remote().project('org', 'missing'), /Project "missing" was not found/u);
+  handler = async (url) => url.pathname.endsWith('/projects')
+    ? Response.json({ data: [{ id: 'project-1', attributes: { name: 'platform' } }] })
+    : Response.json({ data: [] });
+  await assert.rejects(remote().stack('org', 'platform', 'missing'), /Stack "missing" was not found/u);
+});
+
+test('StackRemote creates optional request bodies and uploads a ready configuration', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests = [];
+  globalThis.fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    requests.push({ url, options });
+    if (url.pathname === '/.well-known/terraform.json') {
+      return Response.json({ 'tfe.v2': 'https://app.terraform.io/api/v2/' });
+    }
+    if (url.pathname.endsWith('/stack-configurations') && options.method === 'POST') {
+      return Response.json({ data: { id: 'configuration-1', attributes: { speculative: false } } });
+    }
+    if (url.pathname.endsWith('/upload-url')) {
+      return Response.json({ data: { 'source-upload-url': 'https://app.terraform.io/api/v2/upload' } });
+    }
+    if (url.pathname.endsWith('/upload')) return new Response(null, { status: 204 });
+    return Response.json({ data: { id: 'created-1' } });
+  };
+
+  const remote = new StackRemote('app.terraform.io', 'test-token');
+  assert.equal((await remote.create('stacks', undefined)).id, 'created-1');
+  const query = new URLSearchParams({ include: 'latest' });
+  assert.equal((await remote.create('stacks', { data: {} }, query)).id, 'created-1');
+  const configuration = await remote.upload('stack-1', new Blob(['configuration']), false);
+  assert.equal(configuration.id, 'configuration-1');
+  assert.equal(requests.some(({ url }) => url.pathname.endsWith('/upload')), true);
+  const bodylessCreate = requests.find(({ url, options }) => url.pathname.endsWith('/stacks') && options.method === 'POST');
+  assert.equal(bodylessCreate.options.body, undefined);
+});

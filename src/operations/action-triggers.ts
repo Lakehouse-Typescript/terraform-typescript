@@ -49,7 +49,7 @@ export function parseActionTrigger(block: Block): ActionTrigger {
   const failure = attributes.get('on_failure');
   const onFailure = failure ? keyword(failure) : 'halt';
   if (onFailure !== 'halt' && onFailure !== 'continue' && onFailure !== 'taint') {
-    throw new PlanningError('The on_failure argument must be halt, continue, or taint.', failure ?? block);
+    throw new PlanningError('The on_failure argument must be halt, continue, or taint.', failure!);
   }
   return {
     events: parsedEvents,

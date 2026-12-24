@@ -540,7 +540,7 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
               ...(eachMode ? { each_mode: eachMode } : {}),
               blocks: [],
               scope: '',
-              test_override: Buffer.from(encodeDynamicValue(value, dynamicType).msgpack ?? []).toString('base64'),
+              test_override: Buffer.from(encodeDynamicValue(value, dynamicType).msgpack!).toString('base64'),
             });
             continue;
           }
@@ -790,10 +790,10 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
     if (detail.moduleInput) providerModuleInputs.push(detail.moduleInput);
     if (detail.plan.moved_state) {
       const parsed = parseStateFile(detail.plan.moved_state, options.stateFile);
-      if (parsed.diagnostics.length > 0 || !parsed.state) {
+      if (parsed.diagnostics.length > 0) {
         throw new Error(`Moved module state is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
       }
-      currentState = parsed.state;
+      currentState = parsed.state!;
     }
     providerMovedAddresses.push(...(detail.plan.moved_addresses ?? []));
     if (!isRoot && detail.plan.changed) childChanged = true;
@@ -1163,7 +1163,7 @@ function moduleOperationDependencies(
   return [...dependencies];
 }
 
-function moduleInstanceReferenceSuffix(
+export function moduleInstanceReferenceSuffix(
   reference: TraversalExpression,
   scope?: Readonly<Record<string, TerraformValue>>,
 ): string | undefined {
@@ -1192,7 +1192,7 @@ function moduleInstanceReferenceSuffix(
   }
 }
 
-function moduleScopeValues(encoded: string | undefined): Readonly<Record<string, TerraformValue>> | undefined {
+export function moduleScopeValues(encoded: string | undefined): Readonly<Record<string, TerraformValue>> | undefined {
   if (!encoded) return undefined;
   try {
     const decoded = decodeDynamicValue({ msgpack: Buffer.from(encoded, 'base64') }, { kind: 'dynamic' });
@@ -1203,7 +1203,7 @@ function moduleScopeValues(encoded: string | undefined): Readonly<Record<string,
   }
 }
 
-function withProviderResourceValues(
+export function withProviderResourceValues(
   scope: Readonly<Record<string, TerraformValue>>,
   resourceValues: ReadonlyMap<string, TerraformValue>,
 ): Record<string, TerraformValue> {
@@ -1231,7 +1231,7 @@ function withProviderResourceValues(
   return result;
 }
 
-function withProviderDataValues(
+export function withProviderDataValues(
   scope: Readonly<Record<string, TerraformValue>>,
   dataValues: ReadonlyMap<string, TerraformValue>,
 ): Record<string, TerraformValue> {
@@ -1427,7 +1427,7 @@ function terraformDataOperationAddress(operation: TerraformDataOperation): strin
   );
 }
 
-function withUnknownResourceValues(
+export function withUnknownResourceValues(
   scope: Readonly<Record<string, TerraformValue>>,
   items: readonly BodyItem[],
 ): Record<string, TerraformValue> {
@@ -1483,7 +1483,7 @@ function providerDataAddress(operation: ProviderDataOperation): string {
   );
 }
 
-function moduleInstanceOperationAddress(address: string, key?: InstanceKey): string {
+export function moduleInstanceOperationAddress(address: string, key?: InstanceKey): string {
   if (!key) return address;
   return key.kind === 'number' ? `${address}[${key.value}]` : `${address}[${JSON.stringify(key.value)}]`;
 }
@@ -1579,10 +1579,10 @@ function localReferencesResources(
 
 function parsePlannedState(source: string, filename: string): StateFileV4 {
   const parsed = parseStateFile(source, filename);
-  if (parsed.diagnostics.length > 0 || !parsed.state) {
+  if (parsed.diagnostics.length > 0) {
     throw new Error(`Planned module state is invalid: ${parsed.diagnostics.map((diagnostic) => diagnostic.summary).join('; ')}`);
   }
-  return parsed.state;
+  return parsed.state!;
 }
 
 function renderState(state: StateFileV4): string {

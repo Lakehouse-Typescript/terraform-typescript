@@ -134,10 +134,7 @@ function compileTerraformGlob(pattern: string): RegExp {
       const isGlobstar = end - index > 1
         && (index === 0 || pattern[index - 1] === '/')
         && (end === pattern.length || pattern[end] === '/');
-      if (isGlobstar && pattern[end] === '/') {
-        expression += '(?:[^/]+/)*';
-        index = end;
-      } else if (isGlobstar) {
+      if (isGlobstar) {
         expression += '.*';
         index = end - 1;
       } else {

@@ -456,8 +456,8 @@ export async function readHcpState(location: HcpStateLocation): Promise<string |
 export async function writeHcpState(location: HcpStateLocation, source: string, force = false): Promise<void> {
   if (!location.lockId) throw new Error('HCP Terraform state writes require a workspace lock.');
   const parsed = parseStateFile(source);
-  const state = parsed.state;
-  if (!state || parsed.diagnostics.length || state.serial > BigInt(Number.MAX_SAFE_INTEGER) || !state.lineage) {
+  const state = parsed.state!;
+  if (parsed.diagnostics.length || state.serial > BigInt(Number.MAX_SAFE_INTEGER) || !state.lineage) {
     throw new Error('The state file must contain a valid serial and lineage.');
   }
   const workspace = await requireWorkspace(location);

@@ -799,7 +799,8 @@ async function configurationFiles(plan: ExecutionPlan): Promise<Map<string, Buff
 
 function archiveDigest(files: ReadonlyMap<string, Buffer>, plan: ExecutionPlan): string {
   const hash = createHash('sha256');
-  for (const [name, content] of [...files].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+  for (const name of [...files.keys()].sort()) {
+    const content = files.get(name)!;
     hash.update(name).update('\0').update(String(content.length)).update('\0').update(content);
   }
   return hash.update('\0').update(JSON.stringify(plan)).digest('hex');

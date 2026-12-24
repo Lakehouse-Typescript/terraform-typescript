@@ -5,7 +5,9 @@ import {
   collectLocals,
   buildExecutionPlanWithOutputs,
   expandBlockInstances,
+  renderPlan,
   applySavedPlan,
+  applyTerraformDataCreatesToState,
   applyTerraformDataOperationToState,
   parseSavedPlan,
   parseVariableOverride,
@@ -409,6 +411,177 @@ test('applies terraform_data operations and validates saved state metadata', () 
   }, variableScope('value', withEphemeral(stringValue('temporary'), true))), /Ephemeral values cannot be stored/);
 });
 
+test('applies compatible terraform_data create batches and rejects invalid batch entries', () => {
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const operation = (instanceKey, input, overrides = {}) => ({
+    resource_name: 'item',
+    action: 'create',
+    resource_block: block(`resource "terraform_data" "item" { input = ${JSON.stringify(input)} }`),
+    each_mode: 'map',
+    instance_key: { kind: 'string', value: instanceKey },
+    create_before_destroy: true,
+    dependencies: [],
+    ...overrides,
+  });
+
+  assert.throws(() => applyTerraformDataCreatesToState(initial, []), /batch must contain a create/u);
+  const batch = applyTerraformDataCreatesToState(initial, [
+    { operation: operation('east', 'east'), scope: {} },
+    { operation: operation('west', 'west'), scope: {} },
+  ]);
+  const batchedState = parseStateFile(batch.source).state;
+  assert.ok(batchedState);
+  assert.equal(batch.values.length, 2);
+  assert.equal(batchedState.resources[0]?.eachMode, 'map');
+  assert.deepEqual(batchedState.resources[0]?.instances.map((instance) => ({
+    kind: instance.indexKey?.kind,
+    value: instance.indexKey?.value,
+  })), [
+    { kind: 'string', value: 'east' },
+    { kind: 'string', value: 'west' },
+  ]);
+  assert.equal(batchedState.resources[0]?.instances.every((instance) => instance.createBeforeDestroy), true);
+
+  const extendedBatch = applyTerraformDataCreatesToState(batchedState, [
+    { operation: operation('north', 'north', { each_mode: undefined }), scope: {} },
+  ]);
+  const extendedState = parseStateFile(extendedBatch.source).state;
+  assert.ok(extendedState);
+  assert.equal(extendedState.resources[0]?.eachMode, 'map');
+  assert.equal(extendedState.resources[0]?.instances.length, 3);
+
+  const listState = parseStateFile(applyTerraformDataOperationToState(initial, {
+    resource_name: 'item',
+    action: 'create',
+    resource_block: block('resource "terraform_data" "item" { input = "old" }'),
+    each_mode: 'list',
+    instance_key: { kind: 'number', value: 0 },
+    dependencies: [],
+  }, {}).source).state;
+  assert.ok(listState);
+  const changedMode = parseStateFile(applyTerraformDataCreatesToState(listState, [
+    { operation: operation('east', 'new'), scope: {} },
+  ]).source).state;
+  assert.ok(changedMode);
+  assert.equal(changedMode.resources[0]?.eachMode, 'map');
+  assert.deepEqual(changedMode.resources[0]?.instances.map((instance) => instance.indexKey?.value), ['east']);
+
+  assert.throws(() => applyTerraformDataCreatesToState(initial, [
+    { operation: operation('east', 'east', { action: 'delete' }), scope: {} },
+  ]), /Invalid terraform_data create batch/u);
+  assert.throws(() => applyTerraformDataCreatesToState(initial, [
+    { operation: operation('east', 'east', { deposed_key: 'old' }), scope: {} },
+  ]), /Invalid terraform_data create batch/u);
+  assert.throws(() => applyTerraformDataCreatesToState(initial, [
+    { operation: operation('east', 'east', { module_address: 'module.child' }), scope: {} },
+    { operation: { ...operation('west', 'west'), module_address: undefined }, scope: {} },
+  ]), /Invalid terraform_data create batch/u);
+});
+
+test('renders plan change, refresh, output, action, and diagnostic variants', () => {
+  const plan = {
+    workspace: 'default',
+    planning_mode: 'normal',
+    changes: [
+      { address: 'terraform_data.generated', action: 'create', generated_config: 'resource "example_item" "generated" {}' },
+      { address: 'example_item.created', action: 'create' },
+      { address: 'example_item.empty_details', action: 'create' },
+      { address: 'example_item.imported', action: 'create', imported: true },
+      { address: 'example_item.imported_update', action: 'update', imported: true },
+      { address: 'example_item.imported_replace', action: 'replace', imported: true },
+      { address: 'example_item.imported_delete', action: 'delete', imported: true },
+      { address: 'example_item.updated', action: 'update', deposed_key: 'old' },
+      { address: 'example_item.replaced', action: 'replace', create_before_destroy: true },
+      { address: 'example_item.replaced_after', action: 'replace', create_before_destroy: false },
+      { address: 'example_item.deleted', action: 'delete' },
+      { address: 'example_item.forgotten', action: 'forget' },
+    ],
+    outputs_changed: true,
+    changed: true,
+    resulting_state: '{}',
+    moved_addresses: [{ from: 'example_item.old', to: 'example_item.new' }],
+    data_reads: ['data.example_lookup.detailed', 'data.example_lookup.empty_details', 'data.example_lookup.plain'],
+    action_invocations: [{
+      type_name: 'example_action', action_name: 'run',
+      trigger: { kind: 'lifecycle', resource_address: 'example_item.created', event: 'after_create' },
+    }, {
+      type_name: 'example_action', action_name: 'manual',
+      trigger: { kind: 'cli' },
+    }],
+    provider_operations: [
+      { type_name: 'example_item', resource_name: 'removed', action: 'delete', refresh_only: true },
+      { type_name: 'example_item', resource_name: 'refreshed', action: 'update', refresh_only: true },
+      { module_address: 'module.child', type_name: 'example_item', resource_name: 'nested', action: 'update', refresh_only: true },
+      { type_name: 'example_item', resource_name: 'bound', action: 'update', refresh_only: true, binding_only: true },
+    ],
+    condition_diagnostics: [{ severity: 'warning', summary: 'Condition warning', detail: 'condition detail' }],
+    check_diagnostics: [{ severity: 'error', summary: 'Check error', detail: 'check detail' }],
+  };
+  const details = {
+    headers: new Map([
+      ['example_item.created', 'example_item'],
+      ['example_item.empty_details', 'example_item'],
+      ['example_item.updated#old', 'example_item'],
+      ['data.example_lookup.detailed', 'example_lookup'],
+      ['data.example_lookup.empty_details', 'example_lookup'],
+    ]),
+    resources: new Map([
+      ['example_item.created', ['  name = "created"']],
+      ['example_item.updated#old', ['  name = "updated"']],
+      ['data.example_lookup.detailed', ['  name = "lookup"']],
+    ]),
+    outputs: [],
+  };
+
+  const output = renderPlan(plan, [
+    { address: 'example_action.cli' },
+    { address: 'example_action.resource', resource: 'example_item.created', event: 'after_create' },
+  ], details, true);
+  for (const expected of [
+    'will be imported and updated in-place',
+    'will be imported and replaced',
+    'will be imported and destroyed',
+    'will be imported',
+    'will no longer be managed and will not be destroyed',
+    '+/- example_item.replaced',
+    '-/+ example_item.replaced_after',
+    'data.example_lookup.detailed will be read during apply',
+    'data.example_lookup.empty_details will be read during apply',
+    'data.example_lookup.plain will be read during apply',
+    'will be removed from state after provider refresh',
+    'state will be refreshed from the provider',
+    'Condition warning',
+    'Check error',
+    '4 to invoke',
+  ]) assert.ok(output.includes(expected), expected);
+
+  const withOutputDetails = renderPlan({ ...plan, moved_addresses: undefined }, [], {
+    ...details,
+    outputs: ['  result = "next"'],
+  });
+  assert.match(withOutputDetails, /Changes to Outputs:/u);
+  assert.doesNotMatch(withOutputDetails, /root module outputs will be updated/u);
+
+  const compact = renderPlan({
+    ...plan,
+    changes: [],
+    data_reads: undefined,
+    action_invocations: undefined,
+    provider_operations: [{ type_name: 'example_item', resource_name: 'refreshed', action: 'update', refresh_only: true }],
+    condition_diagnostics: [{ severity: 'warning', summary: 'One warning' }],
+    check_diagnostics: undefined,
+    outputs_changed: false,
+  }, [], undefined, true);
+  assert.match(compact, /1 provider resource state will be refreshed/u);
+  assert.match(compact, /Warnings:/u);
+
+  const unchanged = renderPlan({ ...plan, planning_mode: 'destroy', changed: false, changes: [], data_reads: undefined,
+    action_invocations: undefined, provider_operations: undefined, condition_diagnostics: undefined, check_diagnostics: undefined });
+  assert.match(unchanged, /No changes\. Your infrastructure matches the configuration/u);
+  assert.doesNotMatch(unchanged, /has moved to/u);
+});
+
 test('rejects invalid terraform_data state keys and attribute shapes', () => {
   const base = parseStateFile(emptyStateSource()).state;
   assert.ok(base);
@@ -602,4 +775,70 @@ test('validates terraform_data blocks and operation graph integrity', () => {
     { type_name: 'example_item', resource_name: 'second', dependencies: ['example_item.first'] },
   ], [], []), /dependency cycle/);
   assert.throws(() => parseSavedPlan('{ invalid'), /not a valid Terraform TypeScript plan file/);
+});
+
+test('plans terraform_data store updates, replacements, and ignored changes', () => {
+  const directory = '/tmp/terraform-planning-store-coverage';
+  const stateFile = `${directory}/terraform.tfstate`;
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const configuration = (source) => {
+    const parsed = parseHcl(source, 'store.tf');
+    assert.deepEqual(parsed.diagnostics, []);
+    return {
+      directory,
+      files: [{ filename: 'store.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    };
+  };
+  const plan = (source, state) => buildExecutionPlanWithOutputs(
+    directory, 'default', stateFile, configuration(source), state,
+  ).plan;
+  const apply = (state, operation) => {
+    const result = applyTerraformDataOperationToState(state, operation, {});
+    const parsed = parseStateFile(result.source);
+    assert.deepEqual(parsed.diagnostics, []);
+    assert.ok(parsed.state);
+    return parsed.state;
+  };
+
+  const first = plan(`resource "terraform_data" "item" {
+  store {
+    input = "first"
+    version = "one"
+    sensitive = true
+    replace = true
+  }
+}
+`, initial);
+  const create = first.terraform_data_operations?.[0];
+  assert.equal(create?.action, 'create');
+  assert.ok(create);
+  const stored = apply(initial, create);
+
+  const changed = plan(`resource "terraform_data" "item" {
+  store {
+    input = "second"
+    version = "two"
+    sensitive = true
+    replace = true
+  }
+}
+`, stored);
+  const replace = changed.terraform_data_operations?.[0];
+  assert.equal(replace?.action, 'replace');
+  assert.deepEqual(changed.changes[0]?.replace_paths, [['store', 'input']]);
+
+  const ignored = plan(`resource "terraform_data" "item" {
+  lifecycle { ignore_changes = [store] }
+  store {
+    input = "ignored"
+    version = "ignored"
+    sensitive = true
+    replace = true
+  }
+}
+`, stored);
+  assert.equal(ignored.changed, false);
+  assert.deepEqual(ignored.terraform_data_operations ?? [], []);
 });

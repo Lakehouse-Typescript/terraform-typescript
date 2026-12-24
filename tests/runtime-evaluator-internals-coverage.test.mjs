@@ -12,6 +12,7 @@ import {
   numberValue,
   numberType,
   objectValue,
+  setValue,
   stringType,
   stringValue,
   tupleValue,
@@ -50,6 +51,124 @@ test('covers conditional type unification across primitive and collection shapes
   assert.equal(evaluate('true ? tomap({ a = 1 }) : tomap({ a = "2" })').type.kind, 'map');
   assert.equal(evaluate('true ? tomap({ a = 1 }) : { b = "2" }').type.kind, 'map');
   assert.throws(() => evaluate('true ? [1] : { a = "2" }'), /do not have a common type/);
+  assert.equal(evaluate('true ? 1 : null').type.kind, 'number');
+  assert.equal(evaluate('true ? "value" : var.value', { value: unknownValue(dynamicType) }).type.kind, 'string');
+  assert.equal(evaluate('true ? tomap({ a = 1 }) : { a = 2 }').type.kind, 'map');
+});
+
+test('covers the conditional common-type matrix for unknown values', () => {
+  const objectType = (entries) => ({ kind: 'object', attributes: new Map(entries) });
+  const types = new Map([
+    ['dynamic', dynamicType],
+    ['null', { kind: 'null' }],
+    ['string', stringType],
+    ['number', numberType],
+    ['bool', boolType],
+    ['list-number', { kind: 'list', elementType: numberType }],
+    ['list-string', { kind: 'list', elementType: stringType }],
+    ['set-number', { kind: 'set', elementType: numberType }],
+    ['tuple-number', { kind: 'tuple', elements: [numberType] }],
+    ['tuple-mixed', { kind: 'tuple', elements: [stringType, boolType] }],
+    ['map-number', { kind: 'map', elementType: numberType }],
+    ['map-string', { kind: 'map', elementType: stringType }],
+    ['object-one', objectType([['name', stringType]])],
+    ['object-same', objectType([['name', numberType]])],
+    ['object-different', objectType([['other', stringType]])],
+    ['object-bool', objectType([['other', boolType]])],
+  ]);
+  const pairs = [
+    ['dynamic', 'null', true], ['null', 'dynamic', true],
+    ...[...types].filter(([name]) => name !== 'dynamic' && name !== 'null').flatMap(([name, type]) => [
+      ['dynamic', name], [name, 'dynamic'], ['null', name], [name, 'null'],
+    ].map(([left, right]) => [left, right, true])),
+    ['string', 'number', true], ['number', 'string', true],
+    ['string', 'bool', true], ['bool', 'string', true], ['number', 'bool', false], ['bool', 'number', false],
+    ['list-number', 'list-string', true], ['list-string', 'list-number', true],
+    ['list-number', 'set-number', true], ['set-number', 'list-number', true],
+    ['list-number', 'tuple-number', true], ['tuple-number', 'list-number', true],
+    ['list-number', 'tuple-mixed', true], ['tuple-mixed', 'list-number', true],
+    ['set-number', 'tuple-number', true], ['tuple-number', 'set-number', true],
+    ['tuple-number', 'tuple-mixed', true], ['tuple-mixed', 'tuple-number', true],
+    ['set-number', 'tuple-mixed', false], ['tuple-mixed', 'set-number', false],
+    ['map-number', 'map-string', true], ['map-string', 'map-number', true],
+    ['map-number', 'object-one', true], ['object-one', 'map-number', true],
+    ['object-one', 'object-same', true], ['object-same', 'object-one', true],
+    ['object-one', 'object-different', true], ['object-different', 'object-one', true],
+    ['object-one', 'object-bool', true], ['object-bool', 'object-one', true],
+    ['object-same', 'object-bool', false], ['object-bool', 'object-same', false],
+    ['string', 'list-number', false], ['list-number', 'string', false],
+    ['map-number', 'list-number', false], ['list-number', 'map-number', false],
+  ];
+
+  for (const [leftName, rightName, compatible] of pairs) {
+    const source = `var.condition ? var.left : var.right (${leftName}, ${rightName})`;
+    const variables = {
+      condition: unknownValue(boolType),
+      left: unknownValue(types.get(leftName)),
+      right: unknownValue(types.get(rightName)),
+    };
+    if (compatible) {
+      assert.equal(evaluate('var.condition ? var.left : var.right', variables).state, 'unknown', source);
+    } else {
+      assert.throws(() => evaluate('var.condition ? var.left : var.right', variables), /do not have a common type/u, source);
+    }
+  }
+});
+
+test('covers common-type compatibility for uncertain index matches', () => {
+  const objectType = (entries) => ({ kind: 'object', attributes: new Map(entries) });
+  const cases = [
+    [{ kind: 'set', elementType: numberType }, tupleValue([stringValue('x')]), true],
+    [{ kind: 'tuple', elements: [stringType] }, setValue([numberValue(1n)]), true],
+    [{ kind: 'map', elementType: numberType }, objectValue(new Map([['name', stringValue('x')]])), true],
+    [objectType([['name', stringType]]), mapValue(new Map([['name', numberValue(1n)]])), true],
+    [{ kind: 'tuple', elements: [numberType] }, tupleValue([stringValue('x'), booleanValue(false)]), true],
+    [{ kind: 'map', elementType: numberType }, listValue([numberValue(1n)]), false],
+    [{ kind: 'list', elementType: numberType }, mapValue(new Map([['name', numberValue(1n)]])), false],
+    [{ kind: 'list', elementType: numberType }, objectValue(new Map([['name', stringValue('x')]])), false],
+  ];
+
+  for (const [itemType, sought, compatible] of cases) {
+    const variables = { item: unknownValue(itemType), sought };
+    if (compatible) assert.equal(evaluate('index([var.item], var.sought)', variables).state, 'unknown');
+    else assert.throws(() => evaluate('index([var.item], var.sought)', variables), /not present in the list/u);
+  }
+});
+
+test('normalizes matchkeys across primitive, collection, and object key types', () => {
+  const cases = [
+    ['matchkeys([], [], [])', 0],
+    ['matchkeys(["v"], [null], ["key"])', 0],
+    ['matchkeys(["v"], [1], ["1"])', 1],
+    ['matchkeys(["v"], [1], [true])', 0],
+    ['matchkeys(["v"], [tolist([1])], [toset([1])])', 1],
+    ['matchkeys(["v"], [[1]], [[1, 2]])', 0],
+    ['matchkeys(["v"], [{ a = 1 }], [{ a = "1" }])', 1],
+    ['matchkeys(["v"], [{ a = 1 }], [{ b = "1" }])', 0],
+    ['matchkeys(["v"], [tomap({ a = 1 })], [tomap({ b = "1" })])', 0],
+    ['matchkeys(["v"], [tomap({ a = 1 })], [{ a = "1" }])', 1],
+  ];
+  for (const [source, length] of cases) assert.equal(evaluate(source).value.length, length, source);
+});
+
+test('covers format index, exponent, rounding, sign, and padding boundaries', () => {
+  const cases = [
+    ['format("%g", 1000000)', '1e+06'],
+    ['format("%g", 0.00001)', '1e-05'],
+    ['format("%.1e", 9.99)', '1.0e+01'],
+    ['format("%#.0o", 0)', ''],
+    ['format("%+08d", 12)', '+0000012'],
+    ['format("%#08x", 15)', '0x00000f'],
+    ['format("%[2]s %[1]s", "a", "b")', 'b a'],
+    ['format("%8s", "x")', '       x'],
+    ['format("%-8s", "x")', 'x       '],
+    ['format("%08.2f", 1.2)', '00001.20'],
+    ['format("%g", -0)', '-0'],
+  ];
+
+  for (const [source, expected] of cases) {
+    assert.equal(evaluate(source).value, expected, source);
+  }
 });
 
 test('covers CSV parser failures and uncertain index type unification', () => {
@@ -253,8 +372,74 @@ test('covers logical unknowns, transpose errors, regex modes, UUID normalization
   assert.equal(evaluate('title("ǳ")').value, 'ǲ');
   assert.equal(evaluate('title("ᾀ")').value, 'ᾈ');
   assert.equal(evaluate('title("ῳ")').value, 'ῼ');
+  assert.equal(evaluate('title("ßname")').value, 'ßname');
   assert.throws(() => evaluate('matchkeys(["v"], [{ a = 1 }], ["x"])'), /same type/);
   assert.throws(() => evaluate('setproduct(range(317), range(316))'), /exceeds 100000 elements/);
+  assert.equal(evaluate(`regex(${JSON.stringify('foo\\z')}, "foo")`).value, 'foo');
+  assert.throws(() => evaluate('uuidv5("not-a-uuid", "name")'), /invalid UUID format/);
+});
+
+test('covers nested templates, unknown result types, and collection output shapes', () => {
+  assert.equal(evaluate('contains(var.items, "x")', {
+    items: unknownValue({ kind: 'list', elementType: stringType }),
+  }).type.kind, 'bool');
+  assert.equal(evaluate('tobool(var.value)', { value: unknownValue(stringType) }).type.kind, 'bool');
+
+  const nestedTemplate = evaluate('templatestring(var.templates.source, var.values)', {
+    templates: objectValue(new Map([['source', stringValue('hello ${name}')]])),
+    values: objectValue(new Map([['name', stringValue('Ada')]])),
+  });
+  assert.equal(nestedTemplate.value, 'hello Ada');
+
+  const nestedUnknownTemplate = evaluate('templatestring(var.template, var.values)', {
+    template: stringValue('%{ for item in items }${item}%{ endfor }'),
+    values: objectValue(new Map([['items', listValue([unknownValue(stringType)])]])),
+  });
+  assert.equal(nestedUnknownTemplate.state, 'unknown');
+
+  assert.throws(() => evaluate('templatestring(var.template, var.values)', {
+    template: stringValue('${1 +}'),
+    values: objectValue(new Map()),
+  }), /Expected expression/u);
+
+  assert.equal(evaluate('setproduct([1, 2], ["x"])').type.kind, 'list');
+  assert.equal(evaluate('setproduct(toset([1]), toset(["x"]))').type.kind, 'set');
+  assert.equal(evaluate('keys(tomap({ a = 1 }))').type.kind, 'list');
+  assert.equal(evaluate('keys({ a = 1 })').type.kind, 'tuple');
+  assert.equal(evaluate('values(tomap({ a = 1 }))').type.kind, 'list');
+  assert.equal(evaluate('values({ a = 1 })').type.kind, 'tuple');
+  assert.equal(evaluate('tomap(tomap({ a = 1 }))').type.kind, 'map');
+  assert.equal(evaluate('index([1, 2], 2)').value.numerator, 1n);
+});
+
+test('covers quoted CSV newlines and format and integer fallbacks', () => {
+  const decoded = evaluate('csvdecode("name,note\\nAda,\\"first\\nsecond\\"\\n")');
+  assert.equal(decoded.value[0].value.get('note').value, 'first\nsecond');
+
+  assert.equal(evaluate('format("%.s", "abc")').value, 'abc');
+  assert.equal(evaluate('format("%v", -1000000)').value, '-1e+06');
+  assert.equal(evaluate('format("%g", -0.0000123)').value, '-1.23e-05');
+
+  assert.throws(() => evaluate('parseint("é", 36)'), /Cannot parse/u);
+
+  const sensitivePathResult = evaluate('fileset(sensitive("terraform-ts-missing-directory"), "*.tf")');
+  assert.equal(sensitivePathResult.type.kind, 'set');
+});
+
+test('preserves failed try diagnostics and redacts sensitive filesystem arguments', () => {
+  const parsed = parseHclExpression('try(fail(), fail())');
+  assert.deepEqual(parsed.diagnostics, []);
+  assert.ok(parsed.expression);
+  assert.throws(() => evaluateExpression(parsed.expression, {
+    functions: { fail() { throw 'opaque failure'; } },
+  }), /opaque failure/u);
+
+  const missingDirectory = 'terraform-ts-sensitive-missing-directory';
+  assert.throws(() => evaluate(`fileset(sensitive(${JSON.stringify(missingDirectory)}), "[")`), (error) => {
+    assert.match(error.message, /sensitive value/u);
+    assert.equal(error.message.includes(missingDirectory), false);
+    return true;
+  });
 });
 
 test('covers splats over null, unknown, empty, and structured collections', () => {

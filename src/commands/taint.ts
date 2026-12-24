@@ -74,9 +74,8 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    if (!result.state) return 1;
-
-    const matchingInstances = stateInstances(result.state).filter((entry) => entry.address === address);
+    const state = result.state!;
+    const matchingInstances = stateInstances(state).filter((entry) => entry.address === address);
     const current = matchingInstances.find((entry) => entry.instance.deposed === undefined);
     if (!current) {
       if (matchingInstances.some((entry) => entry.instance.deposed !== undefined)) {
@@ -86,7 +85,7 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
         process.stderr.write(`Warning: No such resource instance\n\nResource instance ${address} was not found, but this is not an error because -allow-missing was set.\n`);
         return 0;
       }
-      if (result.state.resources.length === 0) {
+      if (state.resources.length === 0) {
         throw new Error('The state currently contains no resource instances whatsoever. This may occur if the configuration has never been applied or if it has recently been destroyed.');
       }
       throw new Error(`There is no resource instance in the state with the address ${address}. If the resource configuration has just been added, run "terraform-ts apply" once to create the corresponding instance before changing its taint.`);
@@ -95,7 +94,7 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
       throw new Error(`Resource instance ${address} is not currently tainted, and so it cannot be untainted.`);
     }
 
-    const updated = updateStateInstanceStatus(result.state, address, tainted ? 'tainted' : 'ready');
+    const updated = updateStateInstanceStatus(state, address, tainted ? 'tainted' : 'ready');
     await writeStateLocation(outputLocation, updated, backup);
     process.stdout.write(tainted
       ? `Resource instance ${address} has been marked as tainted.\n`

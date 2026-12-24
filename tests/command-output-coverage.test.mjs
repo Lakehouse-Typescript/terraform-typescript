@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +70,20 @@ test('output rejects incompatible flags and invalid positional arguments', (t) =
   assert.match(run(['output', 'text', 'number'], 1).stderr, /at most one output name/);
 });
 
+test('output handles malformed and value-less state output entries', (t) => {
+  const { directory, run } = project(t);
+  const path = join(directory, 'terraform.tfstate');
+  const state = JSON.parse(readFileSync(path, 'utf8'));
+  state.outputs.without_value = { type: 'string', sensitive: false };
+  state.outputs.malformed = 'invalid';
+  writeFileSync(path, JSON.stringify(state));
+
+  const missingValue = run(['output', 'without_value'], 1);
+  assert.equal(missingValue.stdout, '');
+  const human = run(['output']).stdout;
+  assert.doesNotMatch(human, /malformed/u);
+});
+
 test('show renders the active state and a state snapshot', (t) => {
   const { run } = project(t);
 
@@ -84,10 +98,27 @@ test('show renders the active state and a state snapshot', (t) => {
 });
 
 test('show and apply validate saved plan mode and refresh metadata', (t) => {
-  const { run } = project(t);
+  const { directory, run } = project(t);
 
   run(['plan', '-refresh=false', '-out=no-refresh']);
   assert.match(run(['show', '-json', 'no-refresh'], 1).stderr,
+    /JSON output requires a plan created with resource refresh enabled/);
+
+  writeFileSync(join(directory, 'raw-no-refresh-plan'), JSON.stringify({
+    format_version: 1,
+    terraform_version: '1.17.3',
+    directory,
+    workspace: 'default',
+    state_file: join(directory, 'terraform.tfstate'),
+    prior_serial: '0',
+    prior_lineage: '',
+    changes: [],
+    refresh: false,
+    outputs_changed: false,
+    changed: false,
+    resulting_state: '{}',
+  }));
+  assert.match(run(['show', '-json', 'raw-no-refresh-plan'], 1).stderr,
     /JSON output requires a plan created with resource refresh enabled/);
 
   run(['plan', '-out=normal']);

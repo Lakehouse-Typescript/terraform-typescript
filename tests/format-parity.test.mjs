@@ -79,6 +79,25 @@ test('formats templates, heredocs, and expressions idempotently', () => {
   }
 });
 
+test('preserves escaped template markers and template comments', () => {
+  const source = 'locals {\n'
+    + '  escaped = "path\\\\${var.name} $${literal} %%{ if true }"\n'
+    + '  comment = "%{# keep this #}value"\n'
+    + '}\n';
+  const result = formatHcl(source);
+
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.formatted, source);
+});
+
+test('keeps indentation when a nested expression closes one level at a time', () => {
+  const source = 'locals {\n nested = { child = { key = "value"\n }\n }\n}\n';
+  const result = formatHcl(source);
+
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.formatted, 'locals {\n  nested = { child = { key = "value"\n    }\n  }\n}\n');
+});
+
 test('matches Terraform formatting', { skip: !reference }, () => {
   for (const source of cases) {
     const result = spawnSync(reference, ['fmt', '-no-color', '-'], {

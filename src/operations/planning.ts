@@ -1169,7 +1169,7 @@ export function planVariableMetadata(
   const persistedVariables = new Map([...variables]
     .filter(([name]) => !ephemeralNames.has(name))
     .map(([name, value]) => [name, stripEphemeralValues(value)]));
-  const variableValues = Buffer.from(encodeDynamicValue(objectValue(persistedVariables), dynamicType).msgpack ?? [])
+  const variableValues = Buffer.from(encodeDynamicValue(objectValue(persistedVariables), dynamicType).msgpack!)
     .toString('base64');
   const applyTimeVariables = ephemeralVariables.filter((name) => {
     const value = suppliedVariables.get(name);
@@ -1444,14 +1444,32 @@ export function applyTerraformDataOperationToState(
       ),
     };
   }
+  const prior = readTerraformDataState(state, moduleAddress)
+    .get(operation.resource_name)?.instances.get(instanceKeyId(operation.instance_key));
+  const result = evaluateTerraformDataOperation(operation, scope, prior);
+  return {
+    source: serializeTerraformDataOperationState(state, operation.resource_name, {
+      ...result,
+      ...(operation.create_before_destroy ? { createBeforeDestroy: true } : {}),
+      dependencies: operation.dependencies,
+      ...(operation.instance_key ? { instanceKey: operation.instance_key } : {}),
+      ...(operation.each_mode ? { eachMode: operation.each_mode } : {}),
+    }, moduleAddress, true, operation.instance_key, operation.each_mode),
+    value: result.value,
+  };
+}
+
+function evaluateTerraformDataOperation(
+  operation: TerraformDataOperation, scope: Record<string, TerraformValue>,
+  prior: TerraformDataStateResult | ResourceResult | undefined,
+): ResourceResult {
+  const moduleAddress = operation.module_address;
   const block = operation.resource_block;
   if (!block) throw new PlanningError(`Saved plan is missing the configuration for terraform_data.${operation.resource_name}.`);
   const [type, name] = block.labels;
   if (type !== 'terraform_data' || name !== operation.resource_name) {
     throw new PlanningError(`Saved plan has invalid configuration for terraform_data.${operation.resource_name}.`);
   }
-  const prior = readTerraformDataState(state, moduleAddress)
-    .get(operation.resource_name)?.instances.get(instanceKeyId(operation.instance_key));
   const resource: ResourceConfiguration = {
     block,
     name: operation.resource_name,
@@ -1479,16 +1497,39 @@ export function applyTerraformDataOperationToState(
       throw new PlanningError(`terraform_data.${operation.resource_name} produced a value inconsistent with the saved plan.`, block);
     }
   }
-  return {
-    source: serializeTerraformDataOperationState(state, operation.resource_name, {
-      ...result,
+  return result;
+}
+
+// Pure creates can share a state serialization and checkpoint. The caller excludes
+// provisioners, lifecycle actions and dependencies between these operations.
+export function applyTerraformDataCreatesToState(
+  state: StateFileV4,
+  entries: readonly { operation: TerraformDataOperation; scope: Record<string, TerraformValue> }[],
+): { source: string; values: readonly TerraformValue[] } {
+  if (!entries.length) throw new PlanningError('A terraform_data batch must contain a create.');
+  const moduleAddress = entries[0]!.operation.module_address;
+  const groups = readTerraformDataState(state, moduleAddress);
+  const values: TerraformValue[] = [];
+  for (const { operation, scope } of entries) {
+    if (operation.action !== 'create' || operation.deposed_key || operation.module_address !== moduleAddress) {
+      throw new PlanningError('Invalid terraform_data create batch.');
+    }
+    const current = groups.get(operation.resource_name);
+    const mode = operation.each_mode ?? current?.eachMode;
+    const instances = current?.instances instanceof Map ? current.instances : new Map(current?.instances ?? []);
+    if (operation.each_mode && current?.eachMode && current.eachMode !== operation.each_mode) instances.clear();
+    const key = instanceKeyId(operation.instance_key);
+    const result = evaluateTerraformDataOperation(operation, scope, instances.get(key));
+    instances.set(key, {
+      ...result, dependencies: operation.dependencies,
       ...(operation.create_before_destroy ? { createBeforeDestroy: true } : {}),
-      dependencies: operation.dependencies,
       ...(operation.instance_key ? { instanceKey: operation.instance_key } : {}),
-      ...(operation.each_mode ? { eachMode: operation.each_mode } : {}),
-    }, moduleAddress, true, operation.instance_key, operation.each_mode),
-    value: result.value,
-  };
+      ...(mode ? { eachMode: mode } : {}),
+    });
+    groups.set(operation.resource_name, { ...(mode ? { eachMode: mode } : {}), instances });
+    values.push(result.value);
+  }
+  return { source: serializeUpdatedState(state, groups, undefined, moduleAddress, true), values };
 }
 
 export function terraformDataAddress(operation: TerraformDataOperation): string {
@@ -1587,7 +1628,7 @@ function encodeDestroyResourceScope(
 
 function encodeSafeScope(scope: Readonly<Record<string, TerraformValue>>): string {
   const safe = new Map([...Object.entries(scope)].map(([name, value]) => [name, stripEphemeralValues(value)]));
-  return Buffer.from(encodeDynamicValue(objectValue(safe), { kind: 'dynamic' }).msgpack ?? []).toString('base64');
+  return Buffer.from(encodeDynamicValue(objectValue(safe), { kind: 'dynamic' }).msgpack!).toString('base64');
 }
 
 export function conditionScopeMetadata(
@@ -2190,7 +2231,6 @@ function encodeType(type: TerraformType): unknown {
 function snapshotPlanOutputs(outputs: ReadonlyMap<string, OutputResult>): readonly PlanOutputSnapshot[] {
   return [...outputs].sort(([left], [right]) => left.localeCompare(right)).map(([name, output]) => {
     const encoded = encodeDynamicValue(output.value, output.value.type);
-    if (!encoded.msgpack?.length) throw new PlanningError(`Planned output ${JSON.stringify(name)} could not be serialized.`);
     return { name, type: JSON.stringify(encodeType(output.value.type)), value: Buffer.from(encoded.msgpack).toString('base64'), sensitive: output.sensitive };
   });
 }

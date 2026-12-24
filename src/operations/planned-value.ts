@@ -40,3 +40,45 @@ export function matchesPlannedValue(planned: TerraformValue, actual: TerraformVa
   }
   return terraformValuesEqual(planned, actual);
 }
+
+export function assertFinalPlanConsistency(initial: TerraformValue, final: TerraformValue, address: string, path = address): void {
+  if (initial.state === 'unknown') {
+    if (initial.type.kind !== 'dynamic' && initial.type.kind !== final.type.kind) {
+      throw new Error(`Provider ${address} returned a value of the wrong type at ${path}.`);
+    }
+    return;
+  }
+  if (initial.state !== final.state || initial.type.kind !== final.type.kind) {
+    throw new Error(`Provider ${address} changed a known planned value at ${path} during apply planning.`);
+  }
+  if (initial.state === 'null') return;
+  if (initial.type.kind === 'object' || initial.type.kind === 'map') {
+    const initialValues = initial.value as ReadonlyMap<string, TerraformValue>;
+    const finalValues = final.value as ReadonlyMap<string, TerraformValue>;
+    if (initialValues.size !== finalValues.size) throw new Error(`Provider ${address} changed known planned attributes at ${path} during apply planning.`);
+    for (const [name, value] of initialValues) {
+      const finalValue = finalValues.get(name);
+      if (!finalValue) throw new Error(`Provider ${address} removed the planned attribute ${path}.${name} during apply planning.`);
+      assertFinalPlanConsistency(value, finalValue, address, `${path}.${name}`);
+    }
+    return;
+  }
+  if (initial.type.kind === 'tuple' || initial.type.kind === 'list') {
+    const initialValues = initial.value as readonly TerraformValue[];
+    const finalValues = final.value as readonly TerraformValue[];
+    if (initialValues.length !== finalValues.length) throw new Error(`Provider ${address} changed the planned collection length at ${path} during apply planning.`);
+    for (const [index, value] of initialValues.entries()) {
+      assertFinalPlanConsistency(value, finalValues[index]!, address, `${path}[${index}]`);
+    }
+    return;
+  }
+  if (initial.type.kind === 'set') {
+    if (!matchesPlannedValue(initial, final)) {
+      throw new Error(`Provider ${address} changed a known planned set at ${path} during apply planning.`);
+    }
+    return;
+  }
+  if (!terraformValuesEqual(initial, final)) {
+    throw new Error(`Provider ${address} changed a known planned value at ${path} during apply planning.`);
+  }
+}

@@ -217,15 +217,20 @@ function deferredReason(reason: number): string {
     4: 'absent_prereq', 5: 'deferred_prereq' } as Record<number, string>)[reason] ?? 'unknown';
 }
 
-interface InspectedAction {
+type InspectedAction = {
   readonly address: string;
-  readonly resource?: string;
-  readonly event?: string;
-  readonly blockIndex?: number;
-  readonly actionIndex?: number;
-  readonly eventIndex?: number;
   readonly json: string;
-}
+} & (
+  | { readonly resource?: never; readonly event?: never; readonly blockIndex?: never; readonly actionIndex?: never; readonly eventIndex?: never }
+  | {
+  readonly address: string;
+  readonly resource: string;
+  readonly event: string;
+  readonly blockIndex: number;
+  readonly actionIndex: number;
+  readonly eventIndex: number;
+  }
+);
 
 function actionInvocation(action: PlanMessage, schemas: ReadonlyMap<string, ProviderProtocolSchema>): InspectedAction {
   const address = planString(action, 1);
@@ -268,8 +273,8 @@ function compareActions(left: InspectedAction, right: InspectedAction): number {
   if (!left.resource && !right.resource) return left.address.localeCompare(right.address);
   if (!left.resource) return -1;
   if (!right.resource) return 1;
-  return left.resource.localeCompare(right.resource) || (left.blockIndex ?? 0) - (right.blockIndex ?? 0)
-    || (left.actionIndex ?? 0) - (right.actionIndex ?? 0) || (left.eventIndex ?? 0) - (right.eventIndex ?? 0);
+  return left.resource.localeCompare(right.resource) || left.blockIndex - right.blockIndex
+    || left.actionIndex - right.actionIndex || left.eventIndex - right.eventIndex;
 }
 
 function resourceChange(
@@ -301,8 +306,10 @@ function resourceChange(
   const after = decoded.after;
   const sensitive = (value: TerraformValue | undefined): string => {
     if (!value || value.state === 'null') return 'false';
-    return details.type === 'terraform_data' ? renderTerraformDataSensitiveValuesJson(value) ?? '{}'
-      : renderTerraformSensitiveValuesJson(value, true) ?? '{}';
+    const rendered = details.type === 'terraform_data'
+      ? renderTerraformDataSensitiveValuesJson(value)
+      : renderTerraformSensitiveValuesJson(value, true);
+    return rendered ?? '{}';
   };
   const unknown = !after || !hasUnknown(after) ? '{}'
     : details.type === 'terraform_data' ? renderTerraformDataUnknownValuesJson(after) : renderTerraformUnknownValuesJson(after);

@@ -85,6 +85,9 @@ test('parses protocol schema collection modes and rejects malformed nested schem
 });
 
 test('normalizes provider states into scalar and collection schema types', () => {
+  assert.equal(normalizeProviderStateValue(unknownValue(), { kind: 'string' }).type.kind, 'string');
+  const dynamic = unknownValue();
+  assert.deepEqual(normalizeProviderStateValue(dynamic, { kind: 'dynamic' }), dynamic);
   assert.equal(normalizeProviderStateValue(numberValue(12n), { kind: 'string' }).value, '12');
   assert.equal(normalizeProviderStateValue(nullValue(), { kind: 'string' }).type.kind, 'string');
 

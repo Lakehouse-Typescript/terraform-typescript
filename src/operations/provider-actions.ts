@@ -104,7 +104,7 @@ export async function planProviderActions(context: ActionPlanningContext): Promi
       ...(key ? { instance_key: key } : {}), ...(context.moduleAddress ? { module_address: context.moduleAddress } : {}),
       action_block: block, action_scope: context.encodeScope(scope),
       ...(paths ? { condition_scope_paths: paths } : {}),
-      config_value: Buffer.from(safe.msgpack ?? []).toString('base64'),
+      config_value: Buffer.from(safe.msgpack!).toString('base64'),
       ...(sensitive !== '[]' ? { sensitive_paths: sensitive } : {}), trigger,
     });
   };

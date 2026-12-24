@@ -107,3 +107,12 @@ test('formats lists with scalar and collection arguments and preserves unknown e
   assert.equal(result.type.elementType.kind, 'string');
   assert.equal(result.value[0].state, 'unknown');
 });
+
+test('formats nested collections, large exponents, and values wider than their requested padding', () => {
+  assert.equal(evaluate('format("%#v", [1, true, "x"])').value, '[1,true,"x"]');
+  assert.equal(evaluate('format("%v", { b = 2, a = 1 })').value, '{"a":1,"b":2}');
+  assert.equal(evaluate('format("%2s", "long")').value, 'long');
+  assert.equal(evaluate('format("%.0e", 1e300)').value, '1e+300');
+  assert.equal(evaluate('format("%.0e", 1e-300)').value, '1e-300');
+  assert.equal(evaluate('format("%d", "12")').value, '12');
+});

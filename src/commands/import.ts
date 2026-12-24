@@ -70,7 +70,7 @@ export async function importCommand(args: readonly string[] = []): Promise<numbe
     }
 
     const empty = parseStateFile(emptyStateSource());
-    if (!empty.state) throw new Error('Unable to create an empty planning state.');
+    const emptyState = empty.state!;
     const hasModules = configuration.files.some((file) => (file.parseResult?.body.items ?? []).some((item) =>
       item.kind === 'block' && item.type === 'module'));
     let plan: ExecutionPlan;
@@ -84,7 +84,7 @@ export async function importCommand(args: readonly string[] = []): Promise<numbe
         workspace,
         stateFile: location.filename,
         installation,
-        state: empty.state,
+        state: emptyState,
         variables,
         cliVariableNames,
       });
@@ -94,7 +94,7 @@ export async function importCommand(args: readonly string[] = []): Promise<numbe
         workspace,
         stateFile: location.filename,
         configuration,
-        state: empty.state,
+        state: emptyState,
         variables,
         cliVariableNames,
       });

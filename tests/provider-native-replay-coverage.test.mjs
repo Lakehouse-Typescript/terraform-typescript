@@ -201,6 +201,19 @@ test('replays provider resource and data snapshots with their state metadata', {
   await assert.rejects(buildProviderExecutionPlan(planOptions(project, configuration, state, {
     nativeResourceChanges: new Map([['example_item.item', { ...savedCreate, after: undefined }]]),
   })), /saved provider change has no planned state/u);
+  await assert.rejects(buildProviderExecutionPlan(planOptions(project, configuration, state, {
+    nativeResourceChanges: new Map([['example_item.item', {
+      ...savedCreate,
+      before: Buffer.from([1]),
+    }]]),
+  })), /saved creation for example_item\.item has prior state/u);
+  await assert.rejects(buildProviderExecutionPlan(planOptions(project, configuration, state, {
+    nativeResourceChanges: new Map([['example_item.item', {
+      ...savedCreate,
+      action: 'update',
+      before: undefined,
+    }]]),
+  })), /saved prior state for example_item\.item does not match/u);
 
   project.updateSource('data "example_lookup" "item" { name = "one" }\n');
   const dataConfiguration = await loadConfiguration(project.directory);
@@ -214,11 +227,23 @@ test('replays provider resource and data snapshots with their state metadata', {
       provider: dataProviderAddress,
       planned,
       deferred: false,
-      sensitivePaths: [],
+    sensitivePaths: [['id']],
     }]]),
   }));
   assert.deepEqual(replayedData.data_reads ?? [], []);
   assert.ok(replayedData.provider_data_operations?.length);
+
+  await assert.rejects(buildProviderExecutionPlan(planOptions(project, dataConfiguration, state, {
+    nativeDataChanges: new Map([['data.example_lookup.item', {
+      provider: dataProviderAddress,
+      planned: Buffer.from(encodeDynamicValue(objectValue(new Map([
+        ['id', unknownValue(stringType)],
+        ['name', stringValue('one')],
+      ])), { kind: 'object', attributes: new Map([['id', stringType], ['name', stringType]]) }).msgpack ?? []),
+      deferred: false,
+      sensitivePaths: [],
+    }]]),
+  })), /saved data source value is incomplete/u);
 
   const stateWithData = parseStateFile(JSON.stringify({
     version: 4,
@@ -317,6 +342,17 @@ test('replays provider updates with matching prior identity snapshots', { skip }
     ...options,
     nativeResourceChanges: new Map([['example_item.item', {
       ...nativeChange,
+      before: Buffer.from(encodeDynamicValue(objectValue(new Map([
+        ['id', stringValue('wrong')],
+        ['name', stringValue('one')],
+      ])), { kind: 'object', attributes: new Map([['id', stringType], ['name', stringType]]) }).msgpack ?? []),
+    }]]),
+  }), /saved prior state for example_item\.item does not match/u);
+
+  await assert.rejects(buildProviderExecutionPlan({
+    ...options,
+    nativeResourceChanges: new Map([['example_item.item', {
+      ...nativeChange,
       beforeIdentity: Buffer.from(encodeDynamicValue(objectValue(new Map([['id', stringValue('wrong')]])), {
         kind: 'object', attributes: new Map([['id', stringType]]),
       }).msgpack ?? []),
@@ -392,6 +428,35 @@ test('records provider state that disappeared during refresh', { skip }, async (
   const operation = plan.provider_operations?.find((candidate) => candidate.type_name === 'example_item');
   assert.equal(operation?.action, 'delete');
   assert.equal(operation?.refresh_only, true);
+});
+
+test('records a keyed provider binding change on an otherwise unchanged resource', { skip }, async (t) => {
+  const project = fixture(t, `
+provider "example" { alias = "secondary" }
+resource "example_item" "keyed" {
+  provider = example.secondary
+  for_each = { east = "one" }
+  name = each.value
+}
+`);
+  project.run(['apply', '-auto-approve']);
+  const stateDocument = JSON.parse(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8'));
+  assert.equal(stateDocument.resources.length, 1);
+  stateDocument.resources[0].provider = 'provider["registry.terraform.io/example/example"]';
+  const parsed = parseStateFile(JSON.stringify(stateDocument));
+  assert.deepEqual(parsed.diagnostics, []);
+  assert.ok(parsed.state);
+
+  const configuration = await loadConfiguration(project.directory);
+  const plan = await buildProviderExecutionPlan(planOptions(project, configuration, parsed.state));
+  const operation = plan.provider_operations?.find((candidate) => candidate.type_name === 'example_item');
+
+  assert.equal(operation?.action, 'update');
+  assert.equal(operation?.refresh_only, true);
+  assert.equal(operation?.binding_only, true);
+  assert.equal(operation?.provider_alias, 'secondary');
+  assert.equal(operation?.each_mode, 'map');
+  assert.deepEqual(operation?.instance_key, { kind: 'string', value: 'east' });
 });
 
 test('plans cleanup of deposed provider state without configured requirements', { skip }, async (t) => {

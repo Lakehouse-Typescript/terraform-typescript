@@ -128,6 +128,8 @@ test('covers provider resource import replies and state outcomes', { skip: proce
   assert.deepEqual(noIdentity.addresses, ['example_item.item']);
   const importWithoutIdentity = await invoke('import-no-identity');
   assert.deepEqual(importWithoutIdentity.addresses, ['example_item.item']);
+  const emptyIdentity = await invoke('import-empty-identity');
+  assert.deepEqual(emptyIdentity.addresses, ['example_item.item']);
   const unimplementedIdentityRpc = await invoke('success', {}, {
     TF_IDENTITY_FIXTURE_IDENTITY_RPC_UNIMPLEMENTED: '1',
     TF_IDENTITY_FIXTURE_IMPORT_NO_IDENTITY: '1',

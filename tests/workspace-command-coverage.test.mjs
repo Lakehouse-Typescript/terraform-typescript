@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { workspaceCommand } from '../dist/commands/workspace.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
@@ -139,4 +140,36 @@ test('reports workspace configuration loading errors', (t) => {
   symlinkSync(configurationPath, configurationPath);
   const result = run(directory, ['workspace', 'list'], 1);
   assert.match(result.stderr, /Error loading configuration/);
+});
+
+test('creates, selects, and deletes workspaces with the in-memory backend', async (t) => {
+  const originalDirectory = process.cwd();
+  const originalDataDirectory = process.env.TF_DATA_DIR;
+  const originalStdoutWrite = process.stdout.write;
+  const originalStderrWrite = process.stderr.write;
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-inmem-workspaces-'));
+  t.after(() => {
+    process.chdir(originalDirectory);
+    if (originalDataDirectory === undefined) delete process.env.TF_DATA_DIR;
+    else process.env.TF_DATA_DIR = originalDataDirectory;
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  writeFileSync(join(directory, 'main.tf'), 'terraform {\n  backend "inmem" {}\n}\n');
+  process.chdir(directory);
+  process.env.TF_DATA_DIR = join(directory, '.terraform');
+  let stdout = '';
+  let stderr = '';
+  process.stdout.write = (chunk) => { stdout += String(chunk); return true; };
+  process.stderr.write = (chunk) => { stderr += String(chunk); return true; };
+
+  assert.equal(await workspaceCommand(['new', '-no-select', 'scratch']), 0, stderr);
+  stdout = '';
+  assert.equal(await workspaceCommand(['list']), 0, stderr);
+  assert.match(stdout, /scratch/u);
+  assert.equal(await workspaceCommand(['select', 'scratch']), 0, stderr);
+  assert.equal(await workspaceCommand(['select', 'default']), 0, stderr);
+  assert.equal(await workspaceCommand(['delete', 'scratch']), 0, stderr);
+  assert.match(stdout, /Switched to workspace/u);
 });

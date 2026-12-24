@@ -21,8 +21,7 @@ function fixture(t, configuration, setup) {
   mkdirSync(bin, { recursive: true });
   const executable = join(bin, 'terraform-provider-test_v0.1.0');
   const providerPath = resolve(provider).replaceAll("'", "'\\''");
-  const nodePath = process.execPath.replaceAll("'", "'\\''");
-  writeFileSync(executable, `#!/bin/sh\nexec '${nodePath}' '${providerPath}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(executable, `#!/bin/sh\nexec '${providerPath}' "$@"\n`, { mode: 0o755 });
   writeFileSync(join(directory, 'main.tf'), `
 terraform {
   required_providers { test = { source = "example/test", version = "0.1.0" } }

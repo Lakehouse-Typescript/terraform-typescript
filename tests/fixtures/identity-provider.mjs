@@ -51,7 +51,10 @@ server.addService(service, {
     };
     done(null, {
     ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_WARNING === '1' ? {
-      diagnostics: [{ severity: 'WARNING', summary: 'Fixture schema warning.' }],
+      diagnostics: [{ severity: 'WARNING', summary: 'Fixture schema warning.', detail: 'Fixture schema warning detail.' }],
+    } : {}),
+    ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_SPARSE_WARNING === '1' ? {
+      diagnostics: [{ severity: 'WARNING' }],
     } : {}),
     ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_ERROR === '1' ? {
       diagnostics: [{ severity: 'ERROR', summary: 'Fixture schema error.' }],
@@ -81,6 +84,9 @@ server.addService(service, {
       }),
       example_renamed: { ...resourceSchema, version: Number(process.env.TF_IDENTITY_FIXTURE_VERSION ?? 0) },
     },
+    ...(process.env.TF_IDENTITY_FIXTURE_EPHEMERAL_SCHEMA === '1' ? {
+      ephemeral_resource_schemas: { example_item: itemSchema },
+    } : {}),
     data_source_schemas: process.env.TF_IDENTITY_FIXTURE_OMIT_DATA === '1' ? {} : { example_lookup: { version: Number(process.env.TF_IDENTITY_FIXTURE_DATA_VERSION ?? 0), block: { attributes: [
       attribute('id', { computed: true }), attribute('name', { required: true }),
     ] } } },
@@ -92,6 +98,10 @@ server.addService(service, {
       done({ code: grpc.status.UNIMPLEMENTED, message: 'identity schema RPC is unavailable' });
       return;
     }
+    if (process.env.TF_IDENTITY_FIXTURE_IDENTITY_RPC_UNIMPLEMENTED_MESSAGE === '1') {
+      done({ code: grpc.status.INTERNAL, message: 'UNIMPLEMENTED identity schema RPC' });
+      return;
+    }
     if (process.env.TF_IDENTITY_FIXTURE_IDENTITY_RPC_ERROR === '1') {
       done({ code: grpc.status.INTERNAL, message: 'fixture identity schemas failed' });
       return;
@@ -99,6 +109,9 @@ server.addService(service, {
     done(null, {
       ...(process.env.TF_IDENTITY_FIXTURE_IDENTITY_SCHEMA_ERROR === '1' ? {
         diagnostics: [{ severity: 'ERROR', summary: 'Fixture identity schema error.' }],
+      } : {}),
+      ...(process.env.TF_IDENTITY_FIXTURE_IDENTITY_SCHEMA_SPARSE_WARNING === '1' ? {
+        diagnostics: [{ severity: 'WARNING' }],
       } : {}),
       identity_schemas: {
     ...(process.env.TF_IDENTITY_FIXTURE_OMIT_ITEM_IDENTITY === '1' ? {} : {
@@ -232,6 +245,13 @@ server.addService(service, {
     if (mode === 'read-diagnostic') return done(null, {
       diagnostics: [{ severity: 'ERROR', summary: 'Fixture read failed.' }],
     });
+    if (mode === 'read-warning') return done(null, {
+      diagnostics: [{ severity: 'WARNING' }],
+      new_state: wire(current),
+      private: request.private,
+      ...(current ? { new_identity: identity(current.id) } : {}),
+    });
+    if (mode === 'read-invalid-diagnostic') return done(null, { diagnostics: [null] });
     if (mode === 'read-deferred') return done(null, { deferred: { reason: 1 } });
     if (mode === 'read-missing-state') return done(null, {});
     if (mode === 'read-null-state') return done(null, { new_state: wire(null) });
@@ -288,7 +308,9 @@ server.addService(service, {
       type_name: request.type_name,
       state: mode === 'import-json-state' ? { json: Buffer.from(JSON.stringify(state)) } : wire(state),
       ...(mode === 'import-no-identity' || process.env.TF_IDENTITY_FIXTURE_IMPORT_NO_IDENTITY === '1'
-        ? {} : { identity: mode === 'import-unknown-identity' ? rawIdentity(unknown())
+        ? {} : { identity: mode === 'import-empty-identity'
+          ? { identity_data: { msgpack: Buffer.alloc(0), json: Buffer.alloc(0) } }
+          : mode === 'import-unknown-identity' ? rawIdentity(unknown())
           : mode === 'import-null-identity' ? rawIdentity(null) : identity(id) }),
       private: mode === 'import-empty-private' ? Buffer.alloc(0) : Buffer.from('import-private'),
     }];

@@ -89,6 +89,38 @@ test('opens and closes unused ephemeral resources during a saved no-op plan', { 
   for (const [name, contents] of archive.files) assert.equal(contents.includes(Buffer.from(leaseEvents[0].value)), false, name);
 });
 
+test('rejects an ephemeral resource omitted from the installed provider schema', { skip }, (t) => {
+  const project = fixture(t, 'ephemeral "example_token" "session" {}\n', provider, {
+    TF_EPHEMERAL_FIXTURE_OMIT_SCHEMA: '1',
+  });
+  const result = project.run(['plan'], 1);
+  assert.match(result.stdout + result.stderr, /does not define ephemeral resource "example_token"/u);
+});
+
+test('plans only the selected key of a keyed ephemeral resource', { skip }, async (t) => {
+  const project = fixture(t, `ephemeral "example_token" "session" {
+  for_each = toset(["east", "west"])
+  seed = each.key
+}
+`);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const root = { address: '', name: 'root', source: '', directory: project.directory, configuration, children: [] };
+  const targetSelection = createTargetSelection(root, [
+    parseTargetAddress('ephemeral.example_token.session["east"]'),
+  ], false, state);
+  const result = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    targetSelection,
+  });
+  assert.deepEqual(result.provider_ephemeral_operations?.map((operation) => operation.instance_key?.value), ['east']);
+});
+
 test('defers an ephemeral resource until dependent resource inputs are available', { skip }, (t) => {
   const project = fixture(t, `
 provider "example" { alias = "bootstrap" }
@@ -131,6 +163,38 @@ resource "example_item" "item" {
   assert.equal(opened.length, 2);
   assert.equal(opened[0].seed, 'root');
   assert.equal(opened[1].seed, opened[0].value);
+  assert.deepEqual(closed.map((event) => event.value).sort(), opened.map((event) => event.value).sort());
+});
+
+test('opens transitive ephemeral dependencies needed for destroy-time provider configuration', { skip }, (t) => {
+  const project = fixture(t, `provider "example" { alias = "bootstrap" }
+provider "example" {
+  token = ephemeral.example_token.second.result
+}
+resource "example_item" "item" {
+  name = "one"
+  password_wo = ephemeral.example_token.second.result
+}
+ephemeral "example_token" "first" {
+  provider = example.bootstrap
+  seed = "root"
+}
+ephemeral "example_token" "second" {
+  provider = example.bootstrap
+  seed = ephemeral.example_token.first.result
+}
+`, provider);
+  project.run(['apply', '-auto-approve']);
+  project.clearEvents();
+
+  project.run(['plan', '-destroy', '-out=destroy']);
+
+  const events = project.readEvents().filter((event) => event.type === 'open' || event.type === 'close');
+  const opened = events.filter((event) => event.type === 'open');
+  const closed = events.filter((event) => event.type === 'close');
+  assert.equal(opened.length, 2);
+  assert.deepEqual(opened.map((event) => event.seed), ['root', opened[0].value]);
+  assert.deepEqual(events.map((event) => event.type), ['open', 'open', 'close', 'close']);
   assert.deepEqual(closed.map((event) => event.value).sort(), opened.map((event) => event.value).sort());
 });
 
@@ -211,6 +275,30 @@ test('restores for_each ephemeral values into provider resource scopes', { skip 
   assert.ok(selected.includes(events.find((event) => event.type === 'apply')?.value));
 });
 
+test('resolves a known variable key for an ephemeral resource dependency', { skip }, (t) => {
+  const project = fixture(t, 'variable "zone" { default = "west" }\n'
+    + 'ephemeral "example_token" "session" {\n'
+    + '  for_each = toset(["east", "west"])\n  seed = each.key\n}\n'
+    + 'resource "example_item" "item" {\n  name = "one"\n'
+    + '  password_wo = ephemeral.example_token.session[var.zone].result\n}\n');
+  project.run(['apply', '-auto-approve']);
+  const events = project.readEvents();
+  const selected = events.filter((event) => event.type === 'open' && event.seed === 'west').map((event) => event.value);
+  assert.ok(selected.includes(events.find((event) => event.type === 'apply')?.value));
+});
+
+test('resolves a known variable index for an ephemeral resource dependency', { skip }, (t) => {
+  const project = fixture(t, 'variable "index" { default = 1 }\n'
+    + 'ephemeral "example_token" "session" {\n'
+    + '  count = 2\n  seed = tostring(count.index)\n}\n'
+    + 'resource "example_item" "item" {\n  name = "one"\n'
+    + '  password_wo = ephemeral.example_token.session[var.index].result\n}\n');
+  project.run(['apply', '-auto-approve']);
+  const events = project.readEvents();
+  const selected = events.filter((event) => event.type === 'open' && event.seed === '1').map((event) => event.value);
+  assert.ok(selected.includes(events.find((event) => event.type === 'apply')?.value));
+});
+
 test('restores count-based ephemeral values into provider resource scopes', { skip }, (t) => {
   const project = fixture(t, 'ephemeral "example_token" "session" {\n'
     + '  count = 2\n  seed = tostring(count.index)\n}\n'
@@ -235,6 +323,32 @@ output "lookup_id" { value = data.example_lookup.after_item.id }
   assert.deepEqual(state.resources.map((resource) => [resource.mode, resource.type]), [
     ['managed', 'example_item'], ['data', 'example_lookup'],
   ]);
+});
+
+test('plans provider data sources through provider data dependencies', { skip }, async (t) => {
+  const project = fixture(t, `
+data "example_lookup" "first" { name = "one" }
+data "example_lookup" "second" { name = data.example_lookup.first.id }
+output "lookup_id" { value = data.example_lookup.second.id }
+`, identityProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const parsedState = parseStateFile(emptyStateSource());
+  assert.ok(parsedState.state);
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state: parsedState.state,
+  });
+  assert.deepEqual(plan.provider_data_operations?.map((operation) => operation.data_name), ['first', 'second']);
+  assert.deepEqual(plan.provider_data_operations?.[1]?.dependencies, ['data.example_lookup.first']);
+
+  project.run(['plan', '-out=saved']);
+  project.run(['apply', 'saved']);
+  const state = JSON.parse(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8'));
+  assert.equal(state.outputs.lookup_id.value, 'id-id-one');
+  assert.deepEqual(state.resources.filter((resource) => resource.mode === 'data').map((resource) => resource.name), ['first', 'second']);
 });
 
 test('uses known cached data and refreshes cached values that still contain unknown fields', { skip }, async (t) => {
@@ -381,6 +495,130 @@ test('plans mocked provider config with each nested block mode', { skip }, async
   assert.equal(plan.provider_operations?.[0]?.resource_name, 'item');
 });
 
+test('rejects direct actions through mocked providers', { skip }, async (t) => {
+  const project = fixture(t, [
+    'action "example_record" "run" {',
+    '  config { message = "hello" }',
+    '}',
+  ].join('\n'), actionProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    invokeAction: 'action.example_record.run',
+    testMockProviders: new Map([['example|', {
+      overrideDuring: 'plan',
+      resources: new Map(),
+      dataSources: new Map(),
+    }]]),
+  }), /cannot be invoked through a mock provider/u);
+});
+
+test('reports provider planning failures while closing ephemeral leases', { skip }, async (t) => {
+  const previous = process.env.TF_EPHEMERAL_FIXTURE_CLOSE_ERROR;
+  process.env.TF_EPHEMERAL_FIXTURE_CLOSE_ERROR = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TF_EPHEMERAL_FIXTURE_CLOSE_ERROR;
+    else process.env.TF_EPHEMERAL_FIXTURE_CLOSE_ERROR = previous;
+  });
+  const project = fixture(t, 'ephemeral "example_token" "session" {}\n');
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+  }), /could not be closed after planning/u);
+});
+
+test('uses provider test overrides when planning a forced replacement', { skip }, async (t) => {
+  const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  project.run(['apply', '-auto-approve']);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8')).state;
+  assert.ok(state);
+  const target = parseTargetAddress('example_item.item');
+  const overrides = new Map([['example_item.item', {
+    kind: 'resource',
+    address: 'example_item.item',
+    target,
+    values: new Map([['id', stringValue('mocked-id')]]),
+    during: 'plan',
+  }]]);
+
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    forceReplaceAddresses: ['example_item.item'],
+    testOverrides: overrides,
+  });
+
+  assert.equal(plan.provider_operations?.[0]?.action, 'replace');
+  assert.ok(plan.provider_operations?.[0]?.planned_state);
+});
+
+test('defers mocked data reads that still contain unknown defaults', { skip }, async (t) => {
+  const project = fixture(t, 'data "example_lookup" "item" { name = "one" }\n', identityProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    testMockProviders: new Map([['example|', {
+      overrideDuring: 'plan',
+      resources: new Map(),
+      dataSources: new Map([['example_lookup', { defaults: new Map([['id', unknownValue(stringType)]]) }]]),
+    }]]),
+  });
+
+  assert.deepEqual(plan.data_reads, ['data.example_lookup.item']);
+  assert.equal(plan.provider_data_operations?.[0]?.planned_value, undefined);
+});
+
+test('defers provider data reads whose provider data dependency is unknown', { skip }, async (t) => {
+  const project = fixture(t, `
+data "example_lookup" "first" { name = "one" }
+data "example_lookup" "second" { name = data.example_lookup.first.id }
+`, identityProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    testMockProviders: new Map([['example|', {
+      overrideDuring: 'plan',
+      resources: new Map(),
+      dataSources: new Map([['example_lookup', { defaults: new Map([['id', unknownValue(stringType)]]) }]]),
+    }]]),
+  });
+
+  assert.deepEqual(plan.data_reads, ['data.example_lookup.first', 'data.example_lookup.second']);
+  assert.deepEqual(plan.provider_data_operations?.map((operation) => operation.planned_value), [undefined, undefined]);
+});
+
 test('preserves ignored attributes from prior state for legacy provider responses', { skip }, (t) => {
   const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider, {
     TF_IDENTITY_FIXTURE_LEGACY_TYPE_SYSTEM: '1',
@@ -500,6 +738,57 @@ test('rejects native plans that omit configured provider resources or data sourc
   }), /The saved plan does not contain matching data for data\.example_lookup\.item/u);
 });
 
+test('rejects a native plan without a deletion for a state-only provider resource', { skip }, async (t) => {
+  const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  project.run(['apply', '-auto-approve']);
+  project.updateConfiguration('');
+
+  const configuration = await loadConfiguration(project.directory);
+  const parsedState = parseStateFile(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8'));
+  assert.deepEqual(parsedState.diagnostics, []);
+  assert.ok(parsedState.state);
+
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state: parsedState.state,
+    nativeResourceChanges: new Map(),
+  }), /The saved plan does not contain a matching deletion for example_item\.item/u);
+});
+
+test('rejects an indexed provider instance whose saved state has no attributes', { skip }, async (t) => {
+  const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  project.updateConfiguration('');
+  const configuration = await loadConfiguration(project.directory);
+  const parsedState = parseStateFile(JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: 'provider-missing-attributes',
+    outputs: {},
+    resources: [{
+      mode: 'managed',
+      type: 'example_item',
+      name: 'item',
+      provider: 'provider["registry.terraform.io/example/example"]',
+      instances: [{ schema_version: 0, index_key: 0, dependencies: [] }],
+    }],
+  }));
+  assert.deepEqual(parsedState.diagnostics, []);
+  assert.ok(parsedState.state);
+
+  await assert.rejects(buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state: parsedState.state,
+    refresh: false,
+  }), /State for example_item\.item has no object attributes/u);
+});
+
 test('creates refresh-only provider snapshots and destroys managed provider resources', { skip }, (t) => {
   const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
   project.run(['apply', '-auto-approve']);
@@ -535,6 +824,37 @@ test('builds refresh-only provider operations for managed state', { skip }, asyn
   });
   assert.equal(plan.planning_mode, 'refresh-only');
   assert.ok(plan.provider_operations.some((operation) => operation.refresh_only));
+});
+
+test('covers provider refresh warnings and malformed diagnostics', { skip }, (t) => {
+  const warning = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  warning.run(['apply', '-auto-approve']);
+  const warningResult = warning.run(['plan', '-refresh-only'], 0, {
+    TF_IDENTITY_FIXTURE_IMPORT_MODE: 'read-warning',
+  });
+  assert.match(warningResult.stderr, /Warning from provider .*for example_item\.item:/u);
+
+  const invalid = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  invalid.run(['apply', '-auto-approve']);
+  const invalidResult = invalid.run(['plan', '-refresh-only'], 1, {
+    TF_IDENTITY_FIXTURE_IMPORT_MODE: 'read-invalid-diagnostic',
+  });
+  assert.match(invalidResult.stdout + invalidResult.stderr, /readResource RPC failed: 13 INTERNAL: Error serializing response/u);
+});
+
+test('rejects deferred, missing, and unknown provider refresh states', { skip }, (t) => {
+  for (const [mode, message] of [
+    ['read-deferred', /deferred refreshing example_item\.item/u],
+    ['read-missing-state', /Provider returned no refreshed state for example_item\.item/u],
+    ['read-unknown-state', /returned unknown state while refreshing example_item\.item/u],
+  ]) {
+    const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+    project.run(['apply', '-auto-approve']);
+    const result = project.run(['plan', '-refresh-only'], 1, {
+      TF_IDENTITY_FIXTURE_IMPORT_MODE: mode,
+    });
+    assert.match(result.stdout + result.stderr, message, mode);
+  }
 });
 
 test('serializes refresh-only updates and deletions for keyed aliased provider resources', { skip }, async (t) => {
@@ -590,6 +910,112 @@ resource "example_item" "keyed" {
     if (previousReadMode === undefined) delete process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE;
     else process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE = previousReadMode;
   }
+});
+
+test('records removed keyed aliased resources when refresh reports no prior object', { skip }, async (t) => {
+  const project = fixture(t, `
+provider "example" { alias = "secondary" }
+resource "example_item" "keyed" {
+  provider = example.secondary
+  for_each = { east = "one" }
+  name = each.value
+}
+resource "example_item" "plain" {
+  name = "plain"
+}
+`, identityProvider);
+  project.run(['apply', '-auto-approve']);
+  project.updateConfiguration('provider "example" { alias = "secondary" }\n');
+  const stateFile = join(project.directory, 'terraform.tfstate');
+  const stateDocument = JSON.parse(readFileSync(stateFile, 'utf8'));
+  const keyedState = stateDocument.resources.find((resource) => resource.name === 'keyed');
+  assert.ok(keyedState);
+  const deposedResource = structuredClone(keyedState);
+  deposedResource.name = 'old';
+  deposedResource.instances = [{ ...structuredClone(keyedState.instances[0]), deposed: 'old-object' }];
+  stateDocument.resources.push(deposedResource);
+  writeFileSync(stateFile, JSON.stringify(stateDocument));
+  const parsed = parseStateFile(readFileSync(stateFile, 'utf8'));
+  assert.ok(parsed.state);
+  const configuration = await loadConfiguration(project.directory);
+  const previousReadMode = process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE;
+  process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE = 'read-null-state';
+  try {
+    const plan = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile,
+      configuration,
+      state: parsed.state,
+    });
+    const keyedDeletion = plan.provider_operations.find((operation) => operation.resource_name === 'keyed');
+    assert.equal(keyedDeletion?.action, 'delete');
+    assert.equal(keyedDeletion?.provider_alias, 'secondary');
+    assert.equal(keyedDeletion?.each_mode, 'map');
+    assert.equal(keyedDeletion?.instance_key?.value, 'east');
+    const plainDeletion = plan.provider_operations.find((operation) => operation.resource_name === 'plain');
+    assert.equal(plainDeletion?.action, 'delete');
+    assert.equal(plainDeletion?.provider_alias, undefined);
+    assert.equal(plainDeletion?.each_mode, undefined);
+    assert.equal(plainDeletion?.instance_key, undefined);
+    const deposedDeletion = plan.provider_operations.find((operation) => operation.resource_name === 'old');
+    assert.equal(deposedDeletion?.deposed_key, 'old-object');
+
+    const overrides = new Map(['keyed', 'old'].map((name) => {
+      const address = `example_item.${name}["east"]`;
+      return [address, {
+        kind: 'resource',
+        address,
+        target: parseTargetAddress(address),
+        values: new Map([['id', stringValue(`mocked-${name}`)]]),
+        during: 'apply',
+      }];
+    }));
+    const destroyPlan = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile,
+      configuration,
+      state: parsed.state,
+      refresh: false,
+      destroy: true,
+      testOverrides: overrides,
+    });
+    const mockedDelete = destroyPlan.provider_operations.find((operation) => operation.resource_name === 'keyed');
+    assert.equal(mockedDelete?.test_mock?.overrideDuring, 'apply');
+    const mockedDeposedDelete = destroyPlan.provider_operations.find((operation) => operation.resource_name === 'old');
+    assert.equal(mockedDeposedDelete?.deposed_key, 'old-object');
+    assert.equal(mockedDeposedDelete?.test_mock?.overrideDuring, 'apply');
+    assert.equal(destroyPlan.changes.find((change) => change.address.includes('example_item.old'))?.reason, 'deposed object');
+  } finally {
+    if (previousReadMode === undefined) delete process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE;
+    else process.env.TF_IDENTITY_FIXTURE_IMPORT_MODE = previousReadMode;
+  }
+});
+
+test('plans removal of every count-indexed provider instance from state', { skip }, async (t) => {
+  const project = fixture(t, 'resource "example_item" "counted" {\n  count = 2\n  name = "item-${count.index}"\n}\n', identityProvider);
+  project.run(['apply', '-auto-approve']);
+  project.updateConfiguration('');
+  const stateFile = join(project.directory, 'terraform.tfstate');
+  const parsed = parseStateFile(readFileSync(stateFile, 'utf8'));
+  assert.ok(parsed.state);
+  const configuration = await loadConfiguration(project.directory);
+
+  const plan = await buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile,
+    configuration,
+    state: parsed.state,
+    refresh: false,
+  });
+
+  const removals = plan.provider_operations.filter((operation) => operation.resource_name === 'counted');
+  assert.deepEqual(removals.map((operation) => operation.instance_key?.value), [0, 1]);
+  assert.deepEqual(removals.map((operation) => operation.each_mode), ['list', 'list']);
+  assert.deepEqual(plan.changes.filter((change) => change.address.startsWith('example_item.counted['))
+    .map((change) => change.action), ['delete', 'delete']);
 });
 
 test('refreshes and replans a changed resource in minimal-refresh mode', { skip }, async (t) => {
@@ -811,6 +1237,14 @@ resource "example_item" "mapped" {
 
   const refresh = project.run(['plan', '-refresh-only']);
   assert.match(refresh.stdout, /No changes/);
+});
+
+test('reports a missing provider schema for a resource retained only in state', { skip }, (t) => {
+  const project = fixture(t, 'resource "example_item" "item" { name = "one" }\n', identityProvider);
+  project.run(['apply', '-auto-approve']);
+  project.updateConfiguration('');
+  const result = project.run(['plan'], 1, { TF_IDENTITY_FIXTURE_OMIT_ITEM: '1' });
+  assert.match(result.stdout + result.stderr, /does not define resource "example_item" from state/u);
 });
 
 test('rejects an invalid provider address in state before migration', { skip }, async (t) => {
@@ -1136,22 +1570,60 @@ test('passes unknown child values into initial builtin planning', async (t) => {
   assert.deepEqual(plan.planned_outputs, []);
 });
 
-test('direct action invocation follows its dependencies and ignores unrelated targets', { skip }, (t) => {
-  const project = fixture(t, `
-resource "terraform_data" "seed" { input = "seed" }
+test('direct action invocation follows transitive local dependencies and ignores unrelated targets', { skip }, (t) => {
+  const source = `
+locals {
+  source = terraform_data.seed.output
+  message = local.source
+}
+resource "terraform_data" "source" { input = "seed" }
+resource "terraform_data" "seed" { input = terraform_data.source.output }
 resource "terraform_data" "other" { input = "other" }
 action "example_record" "run" {
-  config { message = terraform_data.seed.output }
+  config { message = local.message }
 }
-`, actionProvider);
+`;
+  const project = fixture(t, source, actionProvider);
   project.run(['apply', '-auto-approve']);
   project.clearEvents();
+  project.updateConfiguration(`${source}\ndata "example_lookup" "unrelated" { name = "unused" }\n`);
   project.run(['plan', '-invoke=action.example_record.run', '-target=terraform_data.other', '-out=saved']);
   const plan = JSON.parse(project.run(['show', '-json', 'saved']).stdout);
   assert.equal(plan.action_invocations.length, 1);
   assert.deepEqual(plan.resource_changes ?? [], []);
   project.run(['apply', 'saved']);
   assert.deepEqual(project.readEvents(), [{ type: 'invoke', message: 'seed' }]);
+});
+
+test('direct action invocation selects only provider data sources in its dependencies', { skip }, (t) => {
+  const project = fixture(t, `
+data "example_lookup" "selected" { name = "used" }
+data "example_lookup" "unrelated" { name = "unused" }
+action "example_record" "run" {
+  config { message = data.example_lookup.selected.id }
+}
+`, actionProvider);
+  project.run(['apply', '-auto-approve']);
+  const statePath = join(project.directory, 'terraform.tfstate');
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  state.resources.push({
+    mode: 'managed',
+    type: 'example_item',
+    name: 'unrelated',
+    provider: 'provider["registry.terraform.io/example/example"]',
+    instances: [{ schema_version: 0, attributes: { id: 'saved', name: 'unrelated' }, dependencies: [] }],
+  });
+  writeFileSync(statePath, JSON.stringify(state));
+  project.clearEvents();
+  project.run(['plan', '-invoke=action.example_record.run', '-out=saved']);
+  assert.deepEqual(project.readEvents(), [{ type: 'data-read', name: 'used' }]);
+  const plan = JSON.parse(project.run(['show', '-json', 'saved']).stdout);
+  assert.deepEqual(plan.resource_changes ?? [], []);
+  project.run(['apply', 'saved']);
+  assert.deepEqual(project.readEvents(), [
+    { type: 'data-read', name: 'used' },
+    { type: 'invoke', message: 'id-used' },
+  ]);
 });
 
 test('direct action invocation resolves each existing caller instance', { skip }, (t) => {

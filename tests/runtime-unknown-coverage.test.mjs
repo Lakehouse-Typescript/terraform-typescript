@@ -183,6 +183,23 @@ test('reports invalid unknown-argument types and arities with function-specific 
   }
 });
 
+test('validates collection builtin arity before refining unknown arguments', () => {
+  const cases = [
+    ['length("x", var.extra)', 'length'],
+    ['keys({ value = 1 }, var.extra)', 'keys'],
+    ['values({ value = 1 }, var.extra)', 'values'],
+    ['one([1], var.extra)', 'one'],
+  ];
+
+  for (const [source, name] of cases) {
+    assert.throws(
+      () => evaluate(source, { extra: unknown(stringType) }),
+      new RegExp(`Function ${name} requires exactly one argument\\.`),
+      source,
+    );
+  }
+});
+
 test('covers unknown formats and non-collection function fallbacks', () => {
   const fallback = evaluate('reverse(var.value)', { value: unknown({ kind: 'list', elementType: stringType }) });
   assert.equal(fallback.state, 'unknown');
@@ -288,6 +305,25 @@ test('covers built-in collection and scalar results left open by ordinary expres
   assert.throws(() => evaluate('coalesce("", null)'), /All arguments are null or empty strings/);
   assert.throws(() => evaluate('setunion("a")'), /Expected a sequence/);
   assert.throws(() => evaluate('sum([])'), /must not be empty/);
+});
+
+test('covers unknown collection arities and preserves coalescelist prefix results', () => {
+  assert.throws(() => evaluate('plantimestamp(var.value)', { value: unknown(stringType) }), /exactly 0 arguments/u);
+  assert.throws(() => evaluate('index(var.value)', { value: unknown(dynamicType) }), /exactly two arguments/u);
+  assert.throws(() => evaluate('parseint(var.value)', { value: unknown(stringType) }), /exactly two arguments/u);
+  assert.throws(() => evaluate('element(var.value)', { value: unknown(dynamicType) }), /exactly two arguments/u);
+  assert.throws(() => evaluate('setsubtract(var.value)', {
+    value: unknown({ kind: 'list', elementType: stringType }),
+  }), /exactly two arguments/u);
+  assert.deepEqual(evaluate('tomap(var.value)', {
+    value: unknown({ kind: 'map', elementType: stringType }),
+  }).type, { kind: 'map', elementType: stringType });
+  assert.equal(evaluate('lookup(1, "key", var.fallback)', {
+    fallback: unknown(stringType),
+  }).state, 'unknown');
+  assert.deepEqual(evaluate('coalescelist(["known"], var.fallback)', {
+    fallback: unknown({ kind: 'list', elementType: stringType }),
+  }).value.map((item) => item.value), ['known']);
 });
 
 test('formats list values with multiple lists, unknown elements, and sensitive marks', () => {

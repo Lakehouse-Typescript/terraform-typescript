@@ -41,7 +41,7 @@ test('adds Go durations across calendar boundaries and validates inputs', () => 
   for (const duration of ['', '+', '.', '1', '1d', '1s-', '999999999999999999h']) {
     assert.throws(() => addTerraformTime('2024-01-01T00:00:00Z', duration), undefined, duration);
   }
-  for (const format of ['Y', 'MMMMM', 'D DDD', 'E', 'hhh', 'H HHH', 'a', 'mmm', 'sss', 'ZZ', "'open"]) {
+  for (const format of ['Y', 'MMMMM', 'D DDD', 'E', 'hhh', 'H HHH', 'a', 'mmm', 'sss', 'ZZ', "'open", 'Q']) {
     assert.throws(() => formatTerraformDate(format, '2024-01-01T00:00:00Z'), undefined, format);
   }
 });
@@ -64,12 +64,21 @@ test('calculates IPv4, IPv6 and mapped address ranges', () => {
   for (const prefix of ['bad', '1.2.3/24', '1.2.3.256/24', '10.0.0.0/33', ':::/64', '::/129', '::/1/2']) {
     assert.throws(() => parseTerraformCidr(prefix), undefined, prefix);
   }
+  for (const prefix of [
+    '/24', '10.0.0.0/not-a-prefix', '10.0.0.0/9007199254740992', '1.2.x.4/24',
+    '1:2:3:4:5:6:7/128', '1:2:3:4:5:6:7:8:9/128',
+    '::1:2:3:4:5:6:7:8/128', 'gg::/64', '::192.0.2.x/128',
+  ]) assert.throws(() => parseTerraformCidr(prefix), undefined, prefix);
+  assert.equal(parseTerraformCidr('2001:db8:0:0:0:0:0:1/128').family, 6);
   assert.throws(() => cidrHost('10.0.0.0/24', 256n));
   assert.throws(() => cidrHost('10.0.0.0/24', -257n));
   assert.throws(() => cidrNetmask('2001:db8::/32'));
   assert.throws(() => cidrSubnet('10.0.0.0/24', 9n, 0n));
   assert.throws(() => cidrSubnet('10.0.0.0/24', 2n, 4n));
+  assert.throws(() => cidrSubnet('10.0.0.0/24', -25n, 1n));
+  assert.throws(() => cidrSubnet('10.0.0.0/8', -1n, 1n << 32n), /subnet address exceeds the address width/);
   for (const bits of [[0n], [33n], [9n], [1n, 1n, 1n]]) assert.throws(() => cidrSubnets('10.0.0.0/24', bits));
+  assert.throws(() => cidrSubnets('2001:db8::/126', [3n]));
   assert.throws(() => cidrSubnets('0.0.0.0/0', [1n]));
   assert.throws(() => cidrSubnets('::ffff:192.0.2.0/120', [1n]));
 });

@@ -23,10 +23,11 @@ function parse(source) {
   return result.expression;
 }
 
-function evaluate(source, variables = {}, functions = {}) {
+function evaluate(source, variables = {}, functions = {}, context = {}) {
   return evaluateExpression(parse(source), {
     scope: { var: objectValue(new Map(Object.entries(variables))) },
     functions,
+    ...context,
   });
 }
 
@@ -96,6 +97,8 @@ test('covers malformed template sequences and whitespace trimming at the start',
   assert.throws(() => render('%{# missing close'), /Unterminated template comment/);
   assert.equal(render('%{~ if true }selected%{ endif }').value, 'selected');
   assert.equal(render('%{# comment #}${"value"}').value, 'value');
+  assert.equal(render('before%{# plain #}middle%{#~ trimmed ~#}after').value, 'beforemiddleafter');
+  assert.equal(render('before%{# plain #~}middle #}after').value, 'beforemiddle #}after');
 });
 
 test('covers null and ephemeral merge input marks', () => {
@@ -222,6 +225,8 @@ test('covers null, dynamic, and unknown evaluator type combinations', () => {
   });
   assert.deepEqual([...transposed.value.keys()], ['common']);
   assert.deepEqual(transposed.value.get('common').value.map((item) => item.value), ['left', 'right']);
+  const converted = evaluate('transpose({ west = [1], east = ["1"] })');
+  assert.deepEqual(converted.value.get('1').value.map((item) => item.value), ['east', 'west']);
 });
 
 test('covers guarded template calls, logical unknowns, and scalar edge failures', () => {
@@ -245,6 +250,11 @@ test('covers guarded template calls, logical unknowns, and scalar edge failures'
   assert.throws(() => evaluate('yamldecode(null)'), /YAML source code cannot be null/);
   assert.equal(evaluate('jsonencode(var.value)', { value: unknownValue(numberType) }).state, 'unknown');
   assert.equal(evaluate('transpose({})').value.size, 0);
+  const nestedUnknownTranspose = evaluate('transpose({ a = [var.value] })', {
+    value: unknownValue(stringType),
+  });
+  assert.equal(nestedUnknownTranspose.state, 'unknown');
+  assert.equal(nestedUnknownTranspose.type.kind, 'map');
   assert.equal(evaluate('format("%#v", { nested = var.value })', {
     value: unknownValue(stringType),
   }).state, 'unknown');
@@ -268,4 +278,40 @@ test('covers guarded template calls, logical unknowns, and scalar edge failures'
   } finally {
     Object.defineProperty(Intl, 'Segmenter', segmenter);
   }
+});
+
+test('reports unknown functions and null values in strict scalar contexts', () => {
+  assert.throws(() => evaluate('missing_function()'), /Call to unknown function/u);
+  assert.throws(() => evaluate('null + 1'), /Expected a number, got null/u);
+  assert.equal(evaluate('null && true').value, false);
+  assert.equal(evaluate('contains([1, 2], 3)').value, false);
+});
+
+test('covers remaining public evaluator edges for unknown values and collections', () => {
+  assert.throws(() => evaluate('var.value ? true : false', { value: nullValue() }), /Conditional expression requires a bool condition/u);
+
+  assert.equal(evaluate('true ? [1] : toset([2])').type.kind, 'set');
+  assert.equal(evaluate('true ? toset([1]) : [2]').type.kind, 'set');
+  assert.equal(evaluate('chunklist([1, 2, 3], 2)').value[0].type.elementType.kind, 'number');
+  assert.equal(evaluate('values({ first = 1, second = 2 })').type.kind, 'tuple');
+  assert.equal(evaluate('matchkeys([1], [toset([1])], [[1]])').value[0].value.numerator, 1n);
+  assert.deepEqual(evaluate('setintersection(toset([1, 2]), toset([2, 3]))').value.map((item) => item.value.numerator), [2n]);
+  assert.deepEqual(evaluate('setsubtract(toset([1, 2]), toset([2]))').value.map((item) => item.value.numerator), [1n]);
+  assert.equal(evaluate('setintersection(var.values, toset(["x"]))', {
+    values: unknownValue({ kind: 'set', elementType: stringType }),
+  }).state, 'unknown');
+
+  assert.equal(evaluate('yamlencode(var.value)', { value: unknownValue(stringType) }).state, 'unknown');
+  assert.equal(evaluate('yamlencode(var.value)', {
+    value: objectValue(new Map([['nested', unknownValue(stringType)]])),
+  }).state, 'unknown');
+  assert.equal(evaluate('plantimestamp()', {}, {}, { planTimestamp: '2024-01-02T03:04:05Z' }).value, '2024-01-02T03:04:05Z');
+  assert.match(evaluate('plantimestamp()').value, /^\d{4}-\d\d-\d\dT/u);
+  assert.equal(evaluate('regex("a", "a")').value, 'a');
+  assert.equal(evaluate('replace("aba", "/(?<letter>a)/", "$letter-$$")').value, 'a-$ba-$');
+  assert.equal(evaluate('replace("a", "/(a)/", "$2")').value, '');
+  assert.equal(evaluate('format("%v", 0)').value, '0');
+  assert.equal(evaluate('format("%s", "same")').value, 'same');
+  assert.equal(evaluate('format("%.2f", 1.5)').value, '1.50');
+  assert.match(evaluate('format("%e", 0.000001)').value, /e-06$/u);
 });

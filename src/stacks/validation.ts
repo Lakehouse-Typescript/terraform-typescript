@@ -144,7 +144,7 @@ export async function validateStackConfiguration(directory: string): Promise<Val
         const name = block.labels[0] ?? '';
         const source = staticStackString(stackAttribute(block, 'source')?.value);
         const version = staticStackString(stackAttribute(block, 'version')?.value);
-        if (!source) continue;
+        if (source === undefined) continue;
         try {
           const kind = block.type === 'stack' || block.type === 'removed' && removedStackAddress(block)?.kind === 'stack'
             ? 'component' : 'module';

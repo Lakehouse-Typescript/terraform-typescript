@@ -130,12 +130,21 @@ test('validates OCI paths, authentication, and encryption settings', () => {
   assert.equal(createOciStateLocation(base, 'blue').key, 'tf-state-env/blue/terraform.tfstate');
   assert.equal(createOciStateLocation({ ...base, key: 'a/b', workspace_key_prefix: 'envs/' }, 'default').key, 'a/b');
   assert.throws(() => createOciStateLocation({ bucket: 'state' }, 'default'), /namespace/);
+  assert.throws(() => createOciStateLocation({ ...base, bucket: 'bad.bucket' }, 'default'), /valid bucket/);
   assert.throws(() => createOciStateLocation({ ...base, key: '/state' }, 'default'), /key/);
+  assert.throws(() => createOciStateLocation({ ...base, workspace_key_prefix: '/envs' }, 'default'), /workspace prefix/);
+  assert.throws(() => createOciStateLocation({ ...base, workspace_key_prefix: 'envs//nested' }, 'default'), /workspace prefix/);
   assert.throws(() => createOciStateLocation({ ...base, auth: 'ResourcePrincipal' }, 'default'), /region/);
   assert.throws(() => createOciStateLocation({ ...base, auth: 'unsupported' }, 'default'), /authentication mode is invalid/);
   assert.throws(() => createOciStateLocation({ ...base, bucket: 4 }, 'default'), /OCI bucket setting must be a string/);
   assert.throws(() => createOciStateLocation({ ...base, kms_key_id: 'key', sse_customer_key: 'key',
     sse_customer_key_sha256: 'hash' }, 'default'), /either/);
+  assert.throws(() => createOciStateLocation({ ...base, sse_customer_key: 'key' }, 'default'), /both the key/);
+  assert.throws(() => createOciStateLocation({ ...base, sse_customer_key_sha256: 'hash' }, 'default'), /both the key/);
+  assert.throws(() => createOciStateLocation({ ...base, sse_customer_key: 'key', sse_customer_key_sha256: 'hash',
+    sse_customer_algorithm: 'AES128' }, 'default'), /algorithm must be AES256/);
+  assert.throws(() => createOciStateLocation({ ...base, auth: 'SecurityToken', region: 'us-phoenix-1' }, 'default'), /config_file_profile/);
+  assert.throws(() => createOciStateLocation({ ...base, private_key: 'inline', private_key_path: 'file.pem' }, 'default'), /either private_key/);
   assert.doesNotMatch(createOciStateLocation({ ...base, private_key: 'secret' }, 'default').displayName, /secret/);
 });
 
@@ -149,7 +158,7 @@ test('stores state, checks locks, and deletes only the selected workspace', asyn
   try {
     await assert.rejects(acquireOciStateLock(f.location(), 'test', 10), /locked/);
     await assert.rejects(forceUnlockOciState(f.location(), randomUUID()), /does not match/);
-  } finally { await release(); }
+  } finally { await release(); await release(); }
   const blue = f.location('blue');
   const other = f.location('blue', { key: 'terraform.tfstate.backup' });
   await writeOciState(blue, '{"state":"blue"}');
@@ -213,6 +222,12 @@ test('paginates OCI workspace listings and deletes matching object versions', as
   assert.equal(requests[0].prefix, 'tf-state-env/');
   assert.equal(requests[1].start, 'page-two');
 
+  const noPrefix = f.location();
+  noPrefix.settings.prefix = '';
+  pages = [{ listObjects: { objects: [{ name: 'blue/terraform.tfstate' }] } }];
+  assert.deepEqual(await listOciWorkspaces(noPrefix), ['default', 'blue']);
+  assert.equal(requests.at(-1).prefix, '');
+
   requests.length = 0;
   pages = [
     { listObjects: { objects: [], nextStartWith: 'repeat' } },
@@ -228,7 +243,7 @@ test('paginates OCI workspace listings and deletes matching object versions', as
       { name: 'other-object', versionId: 'unrelated-version' },
       { name: versions.key },
     ] }, opcNextPage: 'next-page' },
-    { objectVersionCollection: { items: [{ name: 'other-object', versionId: 'ignored' }] } },
+    { objectVersionCollection: { items: undefined } },
   ];
   const deleted = [];
   const versionCalls = [];
@@ -325,6 +340,9 @@ test('handles OCI lock retry deadlines and invalid lock responses', async (t) =>
   });
   assert.equal(writes, 2);
 
+  location.settings.client = Promise.resolve({ putObject: async () => { throw new Error('object storage failed'); } });
+  await assert.rejects(acquireOciStateLock(location, 'test'), /object storage failed/);
+
   const invalidLock = { ...location, lockId: undefined };
   let lockBody = 'not-json';
   location.settings.client = Promise.resolve({
@@ -333,6 +351,28 @@ test('handles OCI lock retry deadlines and invalid lock responses', async (t) =>
   await assert.rejects(forceUnlockOciState(invalidLock, 'expected'), /information is invalid/);
   lockBody = JSON.stringify({ ID: 'expected' });
   await assert.rejects(forceUnlockOciState(invalidLock, 'expected'), /no entity tag/);
+
+  const previousUser = process.env.USER;
+  const previousUsername = process.env.USERNAME;
+  delete process.env.USER;
+  delete process.env.USERNAME;
+  let capturedLock;
+  location.settings.client = Promise.resolve({
+    putObject: async (request) => { capturedLock = request.putObjectBody; },
+    getObject: async () => ({ value: Readable.from([capturedLock]), eTag: 'lock-etag' }),
+    deleteObject: async () => {},
+  });
+  try {
+    const release = await acquireOciStateLock(location, 'test');
+    assert.match(JSON.parse(capturedLock.toString()).Who, /^terraform@/u);
+    await release();
+    await release();
+  } finally {
+    if (previousUser === undefined) delete process.env.USER;
+    else process.env.USER = previousUser;
+    if (previousUsername === undefined) delete process.env.USERNAME;
+    else process.env.USERNAME = previousUsername;
+  }
 });
 
 test('loads OCI API key profiles and supports non-API authentication providers', async (t) => {
@@ -384,27 +424,74 @@ test('loads OCI API key profiles and supports non-API authentication providers',
   assert.equal(await readOciState(apiKey), undefined);
   assert.equal(observations.at(-1).region, 'us-phoenix-1');
   assert.match(observations.at(-1).endpoint, /example\.test$/u);
+  writeFileSync(join(ociDirectory, 'config'), `[TEST]\ntenancy=ocid1.tenancy\nuser=ocid1.user\nfingerprint=aa:bb:cc\nkey_file=${privateKeyPath}\nregion=us-phoenix-1\n\n[DEFAULT]\ntenancy=ocid1.tenancy\nuser=ocid1.user\nfingerprint=aa:bb:cc\nkey_file=${privateKeyPath}\nregion=us-phoenix-1\n`);
+  const defaultProfileApiKey = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket' }, 'default', root);
+  assert.equal(await readOciState(defaultProfileApiKey), undefined);
+  const noConfigHome = join(root, 'no-config-home');
+  mkdirSync(noConfigHome);
+  process.env.OCI_HOME_OVERRIDE = noConfigHome;
+  const apiKeyWithoutCredentials = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket' }, 'default', root);
+  await assert.rejects(readOciState(apiKeyWithoutCredentials), /API key authentication requires tenancy/);
+  const inlineKey = forge.pki.privateKeyToPem(keys.privateKey);
+  const inlineApiKey = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', tenancy_ocid: 'ocid1.tenancy', user_ocid: 'ocid1.user',
+    fingerprint: 'aa:bb:cc', private_key: inlineKey, region: 'us-phoenix-1',
+  }, 'default', root);
+  assert.equal(await readOciState(inlineApiKey), undefined);
+  const missingProfile = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', config_file_profile: 'MISSING',
+  }, 'default', root);
+  await assert.rejects(readOciState(missingProfile), /configuration file was not found/);
 
+  process.env.OCI_object_storage_endpoint = 'ftp://example.test';
+  const invalidEndpoint = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', tenancy_ocid: 'ocid1.tenancy', user_ocid: 'ocid1.user',
+    fingerprint: 'aa:bb:cc', private_key: inlineKey, region: 'us-phoenix-1',
+  }, 'default', root);
+  await assert.rejects(readOciState(invalidEndpoint), /endpoint is invalid/);
+  process.env.OCI_object_storage_endpoint = 'http://localhost:9000';
+  const httpEndpoint = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', tenancy_ocid: 'ocid1.tenancy', user_ocid: 'ocid1.user',
+    fingerprint: 'aa:bb:cc', private_key: inlineKey, region: 'us-phoenix-1',
+  }, 'default', root);
+  assert.equal(await readOciState(httpEndpoint), undefined);
+
+  process.env.OCI_HOME_OVERRIDE = root;
   const securityToken = createOciStateLocation({
     namespace: 'namespace', bucket: 'bucket', auth: 'SecurityToken', region: 'us-phoenix-1', config_file_profile: 'TEST',
   }, 'default', root);
   assert.equal(await readOciState(securityToken), undefined);
 
   const resourceBuilder = t.mock.method(OciCommon.ResourcePrincipalAuthenticationDetailsProvider, 'builder', providerForRegion);
+  delete process.env.OCI_HOME_OVERRIDE;
   const resourcePrincipal = createOciStateLocation({
     namespace: 'namespace', bucket: 'bucket', auth: 'ResourcePrincipal', region: 'us-phoenix-1',
   }, 'default', root);
   assert.equal(await readOciState(resourcePrincipal), undefined);
   assert.equal(resourceBuilder.mock.callCount(), 1);
+  process.env.OCI_HOME_OVERRIDE = root;
 
   let okeBuilderArgs;
-  t.mock.method(OciCommon.OkeWorkloadIdentityAuthenticationDetailsProvider, 'builder', (...args) => {
+  const okeBuilder = t.mock.method(OciCommon.OkeWorkloadIdentityAuthenticationDetailsProvider, 'builder', (...args) => {
     okeBuilderArgs = args;
     return providerForRegion();
   });
   const okeIdentity = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket', auth: 'OkeWorkloadIdentity' }, 'default', root);
   assert.equal(await readOciState(okeIdentity), undefined);
   assert.deepEqual(okeBuilderArgs, [undefined, undefined]);
+  okeBuilder.mock.mockImplementation(() => {
+    const provider = providerForRegion();
+    delete provider.getRegion;
+    return provider;
+  });
+  delete process.env.OCI_object_storage_endpoint;
+  const missingRegion = createOciStateLocation({ namespace: 'namespace', bucket: 'bucket', auth: 'OkeWorkloadIdentity' }, 'default', root);
+  await assert.rejects(readOciState(missingRegion), /region could not be determined/);
+  process.env.OCI_object_storage_endpoint = 'http://localhost:9000';
+  const endpointWithoutRegion = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'OkeWorkloadIdentity',
+  }, 'default', root);
+  assert.equal(await readOciState(endpointWithoutRegion), undefined);
 
   const instanceRegions = [];
   t.mock.method(OciCommon.InstancePrincipalsAuthenticationDetailsProviderBuilder.prototype, 'build', async function () {
@@ -412,10 +499,10 @@ test('loads OCI API key profiles and supports non-API authentication providers',
     return { ...providerForRegion(), getRegion: () => this.region };
   });
   const instancePrincipal = createOciStateLocation({
-    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipal', region: 'us-phoenix-1',
+    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipal', region: 'coverage-custom-region-1',
   }, 'default', root);
   assert.equal(await readOciState(instancePrincipal), undefined);
-  assert.equal(instanceRegions.at(-1), 'us-phoenix-1');
+  assert.equal(instanceRegions.at(-1), 'coverage-custom-region-1');
 
   const certificate = forge.pki.createCertificate();
   certificate.publicKey = keys.publicKey;
@@ -428,13 +515,34 @@ test('loads OCI API key profiles and supports non-API authentication providers',
   writeFileSync(join(root, 'ip_cert.pem'), forge.pki.certificateToPem(certificate));
   writeFileSync(join(root, 'intermediate.pem'), forge.pki.certificateToPem(certificate));
   writeFileSync(join(root, 'ip_key.pem'), forge.pki.privateKeyToPem(keys.privateKey));
-  process.env.OCI_test_certificates_location = root;
+  const instanceWithDefaultCertificateDirectory = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipalWithCerts', region: 'us-phoenix-1',
+  }, 'default', root);
+  assert.equal(await readOciState(instanceWithDefaultCertificateDirectory), undefined);
+
+  writeFileSync(join(root, 'ip_key.pem'), forge.pki.encryptRsaPrivateKey(keys.privateKey, 'coverage-passphrase', {
+    algorithm: 'aes256',
+  }));
+  writeFileSync(join(root, 'leaf_passphrase'), 'coverage-passphrase\n');
+  process.env.OCI_test_certificates_location = '~';
   const instanceWithCerts = createOciStateLocation({
     namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipalWithCerts', region: 'us-phoenix-1',
     tenancy_ocid: 'ocid1.tenancy',
   }, 'default', root);
   assert.equal(await readOciState(instanceWithCerts), undefined);
   assert.equal(instanceRegions.at(-1), 'us-phoenix-1');
+
+  const relativeCertificates = join(root, 'certificates');
+  mkdirSync(relativeCertificates);
+  for (const name of ['ip_cert.pem', 'intermediate.pem', 'ip_key.pem', 'leaf_passphrase']) {
+    writeFileSync(join(relativeCertificates, name), readFileSync(join(root, name)));
+  }
+  process.env.OCI_test_certificates_location = '~/certificates';
+  const instanceWithRelativeCertificateDirectory = createOciStateLocation({
+    namespace: 'namespace', bucket: 'bucket', auth: 'InstancePrincipalWithCerts', region: 'us-phoenix-1',
+    tenancy_ocid: 'ocid1.tenancy',
+  }, 'default', root);
+  assert.equal(await readOciState(instanceWithRelativeCertificateDirectory), undefined);
 });
 
 test('shares state and conditional locks with Terraform', { skip: !reference }, async (t) => {

@@ -46,6 +46,20 @@ test('checks Terraform core constraints and version syntax', () => {
     assert.equal(check(constraint)[0]?.summary, 'Invalid version constraint', constraint);
   }
   assert.equal(check('>= 1.17.3-beta.1')[0]?.summary, 'Invalid required_version constraint');
+  assert.deepEqual(check('> 1.17.2, <= 1.17.3'), []);
+  assert.equal(check('> 1.17.3')[0]?.summary, 'Unsupported Terraform Core version');
+  assert.equal(check('<= 1.17.2')[0]?.summary, 'Unsupported Terraform Core version');
+  assert.deepEqual(check(null), []);
+  assert.equal(check('9223372036854775808')[0]?.summary, 'Invalid version constraint');
+});
+
+test('reports evaluation diagnostics for a non-constant core version expression', () => {
+  const parsed = parseHcl('terraform { required_version = var.version }');
+  assert.deepEqual(parsed.diagnostics, []);
+  const [diagnostic] = validateCoreVersion(parsed.body.items, true);
+  assert.equal(diagnostic?.summary, 'Invalid version constraint');
+  assert.equal(diagnostic?.detail, 'Reference to undeclared value "var".');
+  assert.deepEqual(validateCoreVersion(parseHcl('variable "value" { type = string }').body.items, true), []);
 });
 
 test('checks merged native and JSON constraints', async (t) => {

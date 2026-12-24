@@ -420,6 +420,152 @@ test('validates saved data-source delete and read actions', async () => {
   await assert.rejects(() => readNativeApplyPlan(makeDataAction(5), directory), /unrecorded resource changes/u);
 });
 
+test('rejects malformed provider resource records before provider replay', async () => {
+  const archive = await readTerraformPlanArchive(readFileSync(fixture));
+  const directory = '/tmp/native-plan-validation';
+  const original = archive.message.get(3)?.[0];
+  assert.ok(Buffer.isBuffer(original));
+  const resource = readPlanMessage(original);
+  const originalChange = resource.get(9)?.[0];
+  assert.ok(Buffer.isBuffer(originalChange));
+  const makeResource = (mutateResource = () => {}, mutateChange = () => {}) => {
+    const nextResource = new Map(resource);
+    const nextChange = new Map(readPlanMessage(originalChange));
+    mutateResource(nextResource);
+    mutateChange(nextChange);
+    nextResource.set(9, [encodeMessage(nextChange)]);
+    return encodeMessage(nextResource);
+  };
+  const makeProviderResource = (address, action) => makeResource(
+    (next) => {
+      next.set(8, [Buffer.from('provider["registry.terraform.io/example/example"]')]);
+      next.set(13, [Buffer.from(address)]);
+    },
+    (change) => change.set(1, [BigInt(action)]),
+  );
+  const planWithResources = (...resources) => withField(archive, 3, resources);
+  const provider = 'provider["registry.terraform.io/example/example"]';
+  const address = 'example_resource.main';
+
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource((next) => next.set(8, [Buffer.from('invalid')]))), directory), /invalid or deposed resource objects/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource((next) => next.set(9, []))), directory), /unrecorded resource changes/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource((next) => next.set(7, [Buffer.from('old')]))), directory), /invalid or deposed resource objects/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource(
+    (next) => next.set(8, [Buffer.from(`${provider}.module.invalid`)]),
+  )), directory), /invalid or deposed resource objects/u);
+
+  const identity = encodeMessage(new Map([[1, [Buffer.from('identity')]]]));
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource(
+    () => {}, (change) => change.set(7, [identity, identity]),
+  )), directory), /duplicate resource identities/u);
+  const emptyIdentity = encodeMessage(new Map([[1, [Buffer.alloc(0)]]]));
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource(
+    () => {}, (change) => change.set(7, [emptyIdentity]),
+  )), directory), /invalid resource identity/u);
+
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeResource(
+    (next) => next.set(14, [Buffer.from('terraform_data.main')]),
+  )), directory), /this kind of resource move/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeProviderResource(address, 8)), directory), /this kind of forgotten resource/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(makeProviderResource(address, 2)), directory), /a provider resource action/u);
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(
+    makeProviderResource(address, 1), makeProviderResource(address, 1),
+  ), directory), /a provider resource action/u);
+
+  const data = (action) => makeResource(
+    (next) => {
+      next.set(8, [Buffer.from(provider)]);
+      next.set(13, [Buffer.from('data.example_lookup.item')]);
+    },
+    (change) => change.set(1, [BigInt(action)]),
+  );
+  await assert.rejects(() => readNativeApplyPlan(planWithResources(data(5), data(5)), directory), /duplicate data source action/u);
+});
+
+test('retains removed provider data instances with singleton, list, map, and module addresses', async () => {
+  const archive = await readTerraformPlanArchive(readFileSync(fixture));
+  const directory = '/tmp/native-plan-validation';
+  const original = JSON.parse(archive.files.get('tfstate-prev').toString('utf8'));
+  const provider = 'provider["registry.terraform.io/example/example"]';
+
+  for (const scenario of [
+    { label: 'singleton', index_key: undefined, module: undefined, expected: {} },
+    { label: 'list', index_key: 0, module: undefined, expected: { instance_key: { kind: 'number', value: 0 }, each_mode: 'list' } },
+    { label: 'map', index_key: 'west', module: undefined, expected: { instance_key: { kind: 'string', value: 'west' }, each_mode: 'map' } },
+    { label: 'module', index_key: 'blue', module: 'module.child', expected: { module_address: 'module.child', instance_key: { kind: 'string', value: 'blue' }, each_mode: 'map' } },
+  ]) {
+    const previous = structuredClone(original);
+    previous.resources.push({
+      mode: 'data',
+      type: 'example_lookup',
+      name: scenario.label,
+      provider,
+      ...(scenario.module ? { module: scenario.module } : {}),
+      instances: [{
+        schema_version: 0,
+        ...(scenario.index_key === undefined ? {} : { index_key: scenario.index_key }),
+        attributes: { id: scenario.label },
+        sensitive_attributes: [],
+      }],
+    });
+    const changed = withFiles(archive, (files) => files.set('tfstate-prev', Buffer.from(JSON.stringify(previous))));
+    const result = await readNativeApplyPlan(changed, directory);
+    assert.deepEqual(result.plan.provider_data_removals?.find((item) => item.data_name === scenario.label), {
+      type_name: 'example_lookup',
+      data_name: scenario.label,
+      ...scenario.expected,
+    });
+  }
+});
+
+test('skips targeted data removals and rejects deposed removed data instances', async () => {
+  const archive = await readTerraformPlanArchive(readFileSync(fixture));
+  const directory = '/tmp/native-plan-validation';
+  const original = JSON.parse(archive.files.get('tfstate-prev').toString('utf8'));
+  const resource = {
+    mode: 'data',
+    type: 'example_lookup',
+    name: 'legacy',
+    provider: 'provider["registry.terraform.io/example/example"]',
+    instances: [{ schema_version: 0, attributes: { id: 'legacy' }, sensitive_attributes: [] }],
+  };
+  const previous = structuredClone(original);
+  previous.resources.push(resource);
+  const changed = withFiles(archive, (files) => files.set('tfstate-prev', Buffer.from(JSON.stringify(previous))));
+  const targetAddresses = [
+    Buffer.from('terraform_data.main'),
+    Buffer.from('terraform_data.items'),
+    Buffer.from('module.child'),
+  ];
+  const targetedChecks = (archive.message.get(19) ?? []).map((raw) => {
+    const check = new Map(readPlanMessage(raw));
+    check.set(3, [0n]);
+    check.set(4, []);
+    return encodeMessage(check);
+  });
+  const targetedArchive = withField(withField(changed, 5, targetAddresses), 19, targetedChecks);
+  const targeted = await readNativeApplyPlan(targetedArchive, directory);
+  assert.equal(targeted.plan.provider_data_removals?.some((item) => item.data_name === 'legacy') ?? false, false);
+
+  const deposed = structuredClone(original);
+  deposed.resources.push({
+    ...resource,
+    instances: [{ ...resource.instances[0], deposed: 'old-object' }],
+  });
+  const deposedArchive = withFiles(archive, (files) => files.set('tfstate-prev', Buffer.from(JSON.stringify(deposed))));
+  await assert.rejects(() => readNativeApplyPlan(deposedArchive, directory), /deposed data source objects/u);
+
+  for (const indexKey of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const invalidKey = structuredClone(original);
+    invalidKey.resources.push({
+      ...resource,
+      instances: [{ ...resource.instances[0], index_key: indexKey }],
+    });
+    const invalidKeyArchive = withFiles(archive, (files) => files.set('tfstate-prev', Buffer.from(JSON.stringify(invalidKey))));
+    await assert.rejects(() => readNativeApplyPlan(invalidKeyArchive, directory), /invalid data source instance key/u);
+  }
+});
+
 test('rejects malformed native condition results and missing configured conditions', async () => {
   const archive = await readTerraformPlanArchive(readFileSync(fixture));
   const directory = '/tmp/native-plan-validation';
@@ -450,6 +596,23 @@ test('rejects malformed native condition results and missing configured conditio
     [4, message([[1, Buffer.from('terraform_data.main')], [2, 1n], [3, 1n]])],
   ]);
   await assert.rejects(() => readNativeApplyPlan(withField(archive, 19, [invalidProblem]), directory), /invalid condition result/u);
+
+  const invalidProblemType = new Map(readPlanMessage(archive.message.get(19)[0]));
+  const invalidProblemObject = new Map(readPlanMessage(invalidProblemType.get(4)[0]));
+  invalidProblemObject.set(3, [1n]);
+  invalidProblemType.set(4, [encodeMessage(invalidProblemObject)]);
+  await assert.rejects(() => readNativeApplyPlan(
+    withField(archive, 19, [encodeMessage(invalidProblemType), archive.message.get(19)[1]]), directory,
+  ), /invalid condition result/u);
+
+  const validProblemType = new Map(readPlanMessage(archive.message.get(19)[0]));
+  const validProblemObject = new Map(readPlanMessage(validProblemType.get(4)[0]));
+  validProblemObject.set(3, [Buffer.from('condition detail')]);
+  validProblemType.set(4, [encodeMessage(validProblemObject)]);
+  const validProblemPlan = await readNativeApplyPlan(
+    withField(archive, 19, [encodeMessage(validProblemType), archive.message.get(19)[1]]), directory,
+  );
+  assert.equal(validProblemPlan.plan.native_condition_results[0].objects[0].problems[0], 'condition detail');
 
   const condition = archive.message.get(19)[0];
   await assert.rejects(() => readNativeApplyPlan(withField(archive, 19, [condition, condition]), directory), /check results outside/u);
@@ -482,6 +645,12 @@ test('validates saved check block results against the recorded objects', async (
   const mismatchedProblems = new Map(check);
   mismatchedProblems.set(4, [encodeMessage(wrongProblems)]);
   await assert.rejects(() => readNativeApplyPlan(withCheck(mismatchedProblems), directory), /checks that differ/u);
+
+  const wrongProblemType = new Map(object);
+  wrongProblemType.set(3, [1n]);
+  const mismatchedProblemType = new Map(check);
+  mismatchedProblemType.set(4, [encodeMessage(wrongProblemType)]);
+  await assert.rejects(() => readNativeApplyPlan(withCheck(mismatchedProblemType), directory), /checks that differ/u);
 
   await assert.rejects(() => readNativeApplyPlan(withField(archive, 19, [condition]), directory), /unrecorded checks/u);
   await assert.rejects(() => readNativeApplyPlan(withField(archive, 19, [condition, encodeMessage(check), encodeMessage(check)]), directory),

@@ -51,6 +51,14 @@ function events(output) {
   });
 }
 
+function eventsWithoutElapsedTime(output) {
+  return events(output).map((event) => {
+    if (event.hook && typeof event.hook.elapsed_seconds === 'number') event.hook.elapsed_seconds = 0;
+    if (typeof event['@message'] === 'string') event['@message'] = event['@message'].replace(/ after \d+s$/, ' after <elapsed>s');
+    return event;
+  });
+}
+
 test('query streams provider results, resolves query dependencies, and matches Terraform',
   { skip: process.platform === 'win32' }, (t) => {
     const { directory, run } = project(t);
@@ -178,6 +186,20 @@ test('query preserves warning-only results and uses provider-generated configura
     assert.match(source, /name\s*=\s*"Name 0"/);
   });
 
+test('query human output formats typed identity fields and missing display names',
+  { skip: process.platform === 'win32' }, (t) => {
+    const { directory, run } = project(t);
+    writeFileSync(join(directory, 'find.tfquery.hcl'),
+      'list "example_item" "items" {\n  provider = example\n  config { filter = "incomplete" }\n}\n');
+
+    const result = run(['query'], false, {
+      TF_QUERY_FIXTURE_COMPLEX_IDENTITY: '1',
+      TF_QUERY_FIXTURE_INVALID_DISPLAY_NAME: '1',
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /list\.example_item\.items\s+count=1,enabled=true,id=incomplete-0/u);
+  });
+
 test('query evaluates planned dependencies without applying or writing state',
   { skip: process.platform === 'win32' }, (t) => {
     const { directory, run } = project(t);
@@ -280,7 +302,7 @@ data "terraform_remote_state" "existing" {
     if (process.env.TERRAFORM_REFERENCE) {
       const reference = run(['query', '-json'], true);
       assert.equal(reference.status, 0, reference.stdout + reference.stderr);
-      assert.deepEqual(actual, events(reference.stdout));
+      assert.deepEqual(eventsWithoutElapsedTime(native.stdout), eventsWithoutElapsedTime(reference.stdout));
     }
   });
 
@@ -372,6 +394,19 @@ list "example_item" "second" {
         assert.deepEqual(diagnostic.range, other.range);
       }
     }
+    writeFileSync(query, `list "example_item" "first" {
+  provider = example
+  for_each = { east = "east" }
+}
+list "example_item" "second" {
+  provider = example
+  config { filter = list.example_item.first["east"].data.invalid }
+}
+`);
+    const expanded = run(['validate', '-query', '-json']);
+    assert.equal(expanded.status, 1, expanded.stdout + expanded.stderr);
+    assert.ok(JSON.parse(expanded.stdout).diagnostics.some((entry) => entry.summary === 'Invalid list resource traversal'));
+
     writeFileSync(query, `list "example_item" "first" {
   provider = example
   limit = 1

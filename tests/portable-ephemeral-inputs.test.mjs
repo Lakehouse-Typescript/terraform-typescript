@@ -217,8 +217,7 @@ action "test_record" "run" {
       mkdirSync(bin, { recursive: true });
       const executable = join(bin, 'terraform-provider-test_v0.1.0');
       const providerPath = resolve(provider).replaceAll("'", "'\\''");
-      const nodePath = process.execPath.replaceAll("'", "'\\''");
-      writeFileSync(executable, `#!/bin/sh\nexec '${nodePath}' '${providerPath}' "$@"\n`, { mode: 0o755 });
+      writeFileSync(executable, `#!/bin/sh\nexec '${providerPath}' "$@"\n`, { mode: 0o755 });
       run(['init', '-input=false', `-plugin-dir=${mirror}`], true);
       run(['plan', '-invoke=action.test_record.run', '-var=token=provider-plan-secret', '-var=fixed=planned', '-out=saved'], planNative);
       await archive('saved', 'provider-plan-secret');

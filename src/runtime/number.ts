@@ -14,14 +14,14 @@ export function parseTerraformNumber(raw: string): TerraformNumber {
   if (!match || (match[1] === '' && (match[2] ?? '') === '')) {
     throw new Error(`Invalid number literal: ${raw}`);
   }
-  const whole = match[1] ?? '';
+  const whole = match[1]!;
   const fraction = match[2] ?? '';
   const exponent = Number(match[3] ?? '0');
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 100_000) {
     throw new Error('Number exponent is outside the supported range.');
   }
   const digits = `${whole || '0'}${fraction}`;
-  let numerator = BigInt(digits || '0');
+  let numerator = BigInt(digits);
   let scale = fraction.length - exponent;
   if (scale < 0) {
     numerator *= 10n ** BigInt(-scale);
@@ -336,7 +336,6 @@ function roundRatio(numerator: bigint, denominator: bigint): bigint {
 }
 
 function normalize(numerator: bigint, denominator: bigint): TerraformNumber {
-  if (denominator === 0n) throw new Error('Division by zero.');
   if (denominator < 0n) {
     numerator = -numerator;
     denominator = -denominator;
@@ -347,7 +346,7 @@ function normalize(numerator: bigint, denominator: bigint): TerraformNumber {
 
 function greatestCommonDivisor(left: bigint, right: bigint): bigint {
   while (right !== 0n) [left, right] = [right, left % right];
-  return left || 1n;
+  return left;
 }
 
 function floorFraction(numerator: bigint, denominator: bigint): bigint {

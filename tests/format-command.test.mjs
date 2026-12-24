@@ -48,6 +48,24 @@ test('lists and diffs files without writing in check mode', (t) => {
   ]);
 });
 
+test('formats large diffs without allocating the comparison matrix', () => {
+  const before = Array.from({ length: 1500 }, (_, index) => `old ${index}\n`).join('');
+  const after = Array.from({ length: 1500 }, (_, index) => `new ${index}\n`).join('');
+  const diff = unifiedDiff('large.tf', before, after);
+
+  assert.match(diff, /@@ -1,1500 \+1,1500 @@\n/u);
+  assert.ok(diff.includes('-old 0\n'));
+  assert.ok(diff.includes('+new 1499\n'));
+});
+
+test('keeps matching lines inside a diff and handles empty hunk ranges', () => {
+  assert.equal(unifiedDiff('same.tf', 'unchanged\n', 'unchanged\n'), '');
+  const diff = unifiedDiff('example.tf', 'old one\nkeep\nold two\n', 'new one\nkeep\nnew two\n');
+  assert.match(diff, / keep\n/u);
+  assert.match(unifiedDiff('empty.tf', '', 'new\n'), /@@ -0,0 \+1 @@/u);
+  assert.match(unifiedDiff('empty.tf', 'old\n', ''), /@@ -1 \+0,0 @@/u);
+});
+
 test('matches Terraform for standard input and unified diffs', { skip: !reference }, () => {
   const inputs = [
     'a=1',

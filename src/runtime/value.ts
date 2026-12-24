@@ -518,13 +518,11 @@ export function terraformValuesEqual(left: TerraformValue, right: TerraformValue
     return numbersEqual(a, b);
   }
   if (left.type.kind === 'tuple' || left.type.kind === 'list' || left.type.kind === 'set') {
-    if (right.type.kind !== 'tuple' && right.type.kind !== 'list' && right.type.kind !== 'set') return false;
     const a = left.value as readonly TerraformValue[];
     const b = right.value as readonly TerraformValue[];
     return a.length === b.length && a.every((item, index) => terraformValuesEqual(item, b[index]!));
   }
   if (left.type.kind === 'object' || left.type.kind === 'map') {
-    if (right.type.kind !== 'object' && right.type.kind !== 'map') return false;
     const a = left.value as ReadonlyMap<string, TerraformValue>;
     const b = right.value as ReadonlyMap<string, TerraformValue>;
     return a.size === b.size && [...a].every(([key, item]) => {

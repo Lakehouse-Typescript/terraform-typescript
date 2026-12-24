@@ -80,6 +80,26 @@ test('plans root outputs without child modules', async (t) => {
   assert.ok(plan.resulting_state);
 });
 
+test('keeps an empty root plan unchanged and rejects an installed child without its call block', async (t) => {
+  const { directory, childDirectory } = fixture(t);
+  writeFileSync(join(directory, 'main.tf'), '');
+  const rootOnly = await installation(directory, childDirectory, false);
+  const unchanged = buildModuleExecutionPlan(planOptions(directory, rootOnly));
+  assert.equal(unchanged.changed, false);
+  assert.deepEqual(unchanged.changes, []);
+
+  const childConfiguration = await loadConfiguration(childDirectory);
+  rootOnly.root.children = [{
+    address: 'module.child',
+    name: 'child',
+    source: './child',
+    directory: childDirectory,
+    configuration: childConfiguration,
+    children: [],
+  }];
+  assert.throws(() => buildModuleExecutionPlan(planOptions(directory, rootOnly)), /has no calling module block/u);
+});
+
 test('plans child resources, updates module state, then removes an omitted child module', async (t) => {
   const { directory, childDirectory } = fixture(t);
   writeFileSync(join(directory, 'main.tf'), [

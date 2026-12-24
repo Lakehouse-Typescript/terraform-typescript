@@ -42,13 +42,17 @@ test('variable declarations are checked before planning', async (t) => {
       + 'variable "invalid_flag" { ephemeral = "yes" }\n'
       + 'variable "function_default" { default = upper("x") }\n'
       + 'variable "duplicate" {}\nvariable "duplicate" {}\n'
-      + 'variable "validation" {\n validation { condition = true\n error_message = "Invalid." }\n}\n',
+      + 'variable "validation" {\n validation { condition = true\n error_message = "Invalid." }\n}\n'
+      + 'variable {}\n'
+      + 'variable "unsupported" { extra = true }\n'
+      + 'variable "validation_shape" {\n validation "unexpected" { condition = true\n error_message = "Invalid." }\n}\n',
   });
   const configuration = await loadConfiguration(directory);
   const summaries = configuration.diagnostics.map((diagnostic) => diagnostic.summary);
   assert.equal(summaries.filter((summary) => summary === 'Invalid default value for variable').length, 3);
   for (const summary of ['Invalid variable type constraint', 'Const variable cannot be sensitive or ephemeral',
-    'Invalid variable ephemeral setting', 'Duplicate variable declaration', 'Invalid variable validation condition']) {
+    'Invalid variable ephemeral setting', 'Duplicate variable declaration', 'Invalid variable validation condition',
+    'Invalid variable declaration', 'Unsupported variable configuration', 'Invalid variable validation block']) {
     assert.ok(summaries.includes(summary), summary);
   }
   const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -71,4 +75,18 @@ test('native quoted types and reserved names are diagnosed', async (t) => {
   const summaries = (await loadConfiguration(directory)).diagnostics.map((diagnostic) => diagnostic.summary);
   assert.ok(summaries.includes('Invalid variable type constraint'));
   assert.ok(summaries.includes('Invalid variable name'));
+});
+
+test('accepts indexed self references in variable validation conditions', async (t) => {
+  const directory = fixture(t, {
+    'main.tf': `variable "value" {
+  type = string
+  validation {
+    condition = var["value"] != ""
+    error_message = "Value is required."
+  }
+}
+`,
+  });
+  assert.deepEqual((await loadConfiguration(directory)).diagnostics, []);
 });

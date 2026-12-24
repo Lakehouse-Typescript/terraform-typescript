@@ -9,7 +9,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { installStackSources, readStackSourceBundle, resolveInstalledStackSource, StackBundleError, stackBundleDirectory } from '../dist/stacks/bundle.js';
 import { bundleVersionSatisfies, parseBundleSource, selectBundleVersion } from '../dist/modules/installer.js';
-import { stacksInitCommand } from '../dist/commands/stacks-init.js';
+import { stackProviderPlatforms, stacksInitCommand } from '../dist/commands/stacks-init.js';
 import { readLockedProviderSelections } from '../dist/providers/schema.js';
 import { writeZipArchive } from '../dist/files/zip-write.js';
 
@@ -613,10 +613,13 @@ test('locks origin packages for both Linux platforms and upgrades selections', a
     for (const platform of ['linux_amd64', 'linux_arm64']) {
       assert.match(readFileSync(join(root, '.terraform/providers', source, '1.0.0', platform, 'terraform-provider-demo_v1.0.0'), 'utf8'), /demo_1.0.0/);
     }
+    const secondRunOutputStart = output.length;
+    assert.equal(await stacksInitCommand(['-json'], root, streams), 0, output.join(''));
+    assert.doesNotMatch(output.slice(secondRunOutputStart).join(''), /provider_(?:lock|fetch)_event/);
     versions = ['1.0.0', '1.1.0'];
     assert.equal(await stacksInitCommand([], root, streams), 0, output.join(''));
     assert.equal((await readLockedProviderSelections(root)).get(source).version, '1.0.0');
-    assert.equal(await stacksInitCommand(['-upgrade'], root, streams), 0, output.join(''));
+    assert.equal(await stacksInitCommand(['-upgrade', '-json'], root, streams), 0, output.join(''));
     const upgraded = (await readLockedProviderSelections(root)).get(source);
     assert.equal(upgraded.version, '1.1.0');
     assert.ok(!upgraded.hashes.some((hash) => selection.hashes.includes(hash)));
@@ -627,4 +630,56 @@ test('locks origin packages for both Linux platforms and upgrades selections', a
     if (previousData === undefined) delete process.env.TF_DATA_DIR;
     else process.env.TF_DATA_DIR = previousData;
   }
+});
+
+test('handles built-in providers, explicit false options, and non-Error failures', async (t) => {
+  const root = fixture(t);
+  write(root, 'main.tfcomponent.hcl', 'required_providers { terraform = { source = "terraform.io/builtin/terraform" } }\n');
+  write(root, 'empty.tfrc', '');
+  const previousDirectory = process.cwd();
+  const previousConfig = process.env.TF_CLI_CONFIG_FILE;
+  const previousData = process.env.TF_DATA_DIR;
+  const output = [];
+  const streams = { stdout: (chunk) => output.push(chunk), stderr: (chunk) => output.push(chunk) };
+  try {
+    process.chdir(root);
+    process.env.TF_CLI_CONFIG_FILE = join(root, 'empty.tfrc');
+    process.env.TF_DATA_DIR = join(root, '.terraform');
+    assert.equal(await stacksInitCommand(['-json'], root, streams), 0, output.join(''));
+    assert.doesNotMatch(output.join(''), /provider_(?:lock|fetch)_event/);
+    output.length = 0;
+    assert.equal(await stacksInitCommand(['-json=false', '-upgrade=false', '-no-color=false'], root, streams), 0, output.join(''));
+    assert.match(output.join(''), /Success! Configuration has been initialized/);
+    output.length = 0;
+    const invalidArguments = {
+      [Symbol.iterator]() {
+        return { next() { throw 'invalid argument iterator'; } };
+      },
+    };
+    assert.equal(await stacksInitCommand(invalidArguments, root, streams), 1);
+    assert.match(output.join(''), /invalid argument iterator/);
+  } finally {
+    process.chdir(previousDirectory);
+    if (previousConfig === undefined) delete process.env.TF_CLI_CONFIG_FILE;
+    else process.env.TF_CLI_CONFIG_FILE = previousConfig;
+    if (previousData === undefined) delete process.env.TF_DATA_DIR;
+    else process.env.TF_DATA_DIR = previousData;
+  }
+});
+
+test('maps stack provider lock targets for each host platform and architecture', () => {
+  assert.deepEqual(stackProviderPlatforms('win32', 'ia32'), [
+    { os: 'linux', architecture: 'amd64' },
+    { os: 'linux', architecture: 'arm64' },
+    { os: 'windows', architecture: '386' },
+  ]);
+  assert.deepEqual(stackProviderPlatforms('linux', 'x64'), [
+    { os: 'linux', architecture: 'amd64' },
+    { os: 'linux', architecture: 'arm64' },
+  ]);
+  assert.deepEqual(stackProviderPlatforms('darwin', 'arm64'), [
+    { os: 'linux', architecture: 'amd64' },
+    { os: 'linux', architecture: 'arm64' },
+    { os: 'darwin', architecture: 'arm64' },
+  ]);
 });

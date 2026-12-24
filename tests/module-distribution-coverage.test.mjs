@@ -20,6 +20,7 @@ import {
 const archive = writeZipArchive(new Map([
   ['modules/selected/main.tf', Buffer.from('output "name" { value = "selected" }\n')],
   ['modules/other/main.tf', Buffer.from('output "name" { value = "other" }\n')],
+  ['modules/v1.0/selected/main.tf', Buffer.from('output "name" { value = "versioned" }\n')],
 ]));
 
 function fixture(t) {
@@ -721,7 +722,11 @@ test('selects globbed module subdirectories and reports ambiguous patterns', asy
   await assert.rejects(install('modules/missing', 'missing'), /does not contain directory/);
   const negated = await install('modules/[!o]elected', 'negated');
   assert.match(readFileSync(join(negated.root.children[0].directory, 'main.tf'), 'utf8'), /selected/);
-  assert.equal(requests.length, 6);
+  const singleCharacter = await install('modules/s%3Flected', 'single_character');
+  assert.match(readFileSync(join(singleCharacter.root.children[0].directory, 'main.tf'), 'utf8'), /selected/);
+  const escapedRegularExpression = await install('modules/v%3F.0/selected', 'escaped_regular_expression');
+  assert.match(readFileSync(join(escapedRegularExpression.root.children[0].directory, 'main.tf'), 'utf8'), /versioned/);
+  assert.equal(requests.length, 8);
 });
 
 test('extracts gzip tar archives and applies every module version operator', async (t) => {

@@ -46,7 +46,7 @@ export function terraformTypeFromConstraintJson(value: unknown): TerraformType {
   throw new Error(`Unsupported Terraform type constraint kind ${JSON.stringify(kind)}.`);
 }
 
-export function encodeDynamicValue(value: TerraformValue, type: TerraformType): ProtocolDynamicValue {
+export function encodeDynamicValue(value: TerraformValue, type: TerraformType): ProtocolDynamicValue & { readonly msgpack: Uint8Array } {
   const converted = convertValueToType(value, type);
   return { msgpack: Buffer.from(encode(toMessagePackValue(converted, type))) };
 }

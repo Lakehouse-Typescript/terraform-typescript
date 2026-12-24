@@ -6,7 +6,7 @@ import type { Block } from '../hcl/ast.js';
 import type { Diagnostic } from '../hcl/diagnostic.js';
 import { referencesInBody } from '../hcl/references.js';
 import { parseHclJson, type JsonObject, type JsonValue } from '../hcl/json.js';
-import { applyTerraformDataOperationToState, collectLocals, collectVariables, evaluateOutputs, expandBlockInstances, providerEphemeralAddress, readStoredOutputs, resolveLocals, terraformDataAddress, valueWithUnknownsAsNull, type ActionTriggerEvent, type ConditionOnlyOperation, type ExecutionPlan, type InstanceKey, type OutputResult, type ProviderActionInvocation, type ProviderChangeOperation, type ProviderDataOperation, type ProviderDataRemovalOperation, type ProviderEphemeralOperation, type ProviderModuleGroupPlan, type ProviderModuleInputPlan, type ProviderModuleOutputPlan, type TerraformDataOperation } from './planning.js';
+import { applyTerraformDataCreatesToState, applyTerraformDataOperationToState, collectLocals, collectVariables, evaluateOutputs, expandBlockInstances, providerEphemeralAddress, readStoredOutputs, resolveLocals, terraformDataAddress, valueWithUnknownsAsNull, type ActionTriggerEvent, type ConditionOnlyOperation, type ExecutionPlan, type InstanceKey, type OutputResult, type ProviderActionInvocation, type ProviderChangeOperation, type ProviderDataOperation, type ProviderDataRemovalOperation, type ProviderEphemeralOperation, type ProviderModuleGroupPlan, type ProviderModuleInputPlan, type ProviderModuleOutputPlan, type TerraformDataOperation } from './planning.js';
 import { checkConditions, lifecycleConditions, restoreConditionScope } from './conditions.js';
 import { checkDataFailure, checkResultsFromState, checkResultsState, evaluateChecks, type CheckResult, type CheckStatus, type NativeConditionResult } from './checks.js';
 import { CustomConditionFailure } from './planning-error.js';
@@ -44,8 +44,12 @@ import { actionConfiguration, actionInstanceAddress } from './action-triggers.js
 import { convertValueToType } from '../runtime/type-constraints.js';
 import { boolType } from '../runtime/value.js';
 import { runDependencyTasks } from './dependency-execution.js';
-import { matchesPlannedValue } from './planned-value.js';
+import { assertFinalPlanConsistency, matchesPlannedValue } from './planned-value.js';
 import { identityBytes, identityEnvelope, readIdentityEnvelope } from './provider-identity.js';
+import { throwProviderDiagnostics } from './provider-diagnostics.js';
+import { bytes, dynamicMessage, hasDeferredResult } from './provider-protocol-values.js';
+
+export { throwProviderDiagnostics } from './provider-diagnostics.js';
 
 
 interface ApplyRuntime {
@@ -104,20 +108,20 @@ async function applyProviderExecutionPlanInRuntime(
     const source = updateNativeConditionsState(state, nativeConditions);
     if (!source) return;
     const parsed = parseStateFile(source, plan.state_file);
-    if (!parsed.state || parsed.diagnostics.length) throw new Error('Condition results cannot be saved.');
+    if (parsed.diagnostics.length) throw new Error('Condition results cannot be saved.');
     await persist(source);
-    state = parsed.state;
+    state = parsed.state!;
   };
   let stateWrites = Promise.resolve();
   const commitState = <T>(description: string, change: (current: StateFileV4) => { readonly source: string; readonly result: T }): Promise<T> => {
     const write = stateWrites.then(async () => {
       const { source, result } = change(state);
       const parsed = parseStateFile(source, plan.state_file);
-      if (!parsed.state || parsed.diagnostics.length) {
+      if (parsed.diagnostics.length) {
         throw new Error(`${description} cannot be saved: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
       }
       await persist(source);
-      state = parsed.state;
+      state = parsed.state!;
       return result;
     });
     stateWrites = write.then(() => undefined, () => undefined);
@@ -294,8 +298,8 @@ async function applyProviderExecutionPlanInRuntime(
       if (deposedCurrent) {
         const deposed = deposeStateInstance(base, providerResourceAddress(operation));
         const parsed = parseStateFile(deposed.source, plan.state_file);
-        if (!parsed.state || parsed.diagnostics.length) throw new Error('Deposed resource state cannot be saved.');
-        base = parsed.state;
+        if (parsed.diagnostics.length) throw new Error('Deposed resource state cannot be saved.');
+        base = parsed.state!;
         key = deposed.key;
       }
       const source = operation.binding_only
@@ -473,11 +477,11 @@ async function applyProviderExecutionPlanInRuntime(
     const migratedState = plan.forgotten_state ?? plan.imported_state ?? plan.moved_state;
     if (migratedState && !plan.invoke_action) {
       const parsed = parseStateFile(migratedState, plan.state_file);
-      if (parsed.diagnostics.length > 0 || !parsed.state) {
+      if (parsed.diagnostics.length > 0) {
         throw new Error(`Saved migrated state is invalid: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
       }
       await persist(migratedState);
-      state = parsed.state;
+      state = parsed.state!;
     }
     refreshProviderModuleRuntime(
       plan.provider_module_inputs ?? [],
@@ -540,7 +544,7 @@ async function applyProviderExecutionPlanInRuntime(
             const runtime = await getRuntime(operation);
             const schema = runtime.schema.resources.get(operation.type_name)!;
             const nullWire = encodeDynamicValue({ ...nullValue(), type: schema.valueType }, schema.valueType);
-            const nullBytes = Buffer.from(nullWire.msgpack ?? []);
+            const nullBytes = Buffer.from(nullWire.msgpack!);
             const plannedPrivate = await planDestruction(operation, runtime);
             const destroyed = await applyOne(operation, { plannedState: nullBytes, config: nullBytes, plannedPrivate });
             if (destroyed.value.state !== 'null') throw new Error(`Provider returned a non-null state while destroying ${address}.`);
@@ -745,8 +749,8 @@ async function applyProviderExecutionPlanInRuntime(
             if (operation.action === 'replace' && operation.create_before_destroy) {
               const deposed = deposeStateInstance(current, terraformDataAddress(operation));
               const parsed = parseStateFile(deposed.source, plan.state_file);
-              if (!parsed.state || parsed.diagnostics.length) throw new Error('Deposed terraform_data state is invalid.');
-              base = parsed.state;
+              if (parsed.diagnostics.length) throw new Error('Deposed terraform_data state is invalid.');
+              base = parsed.state!;
               key = deposed.key;
             }
             const applied = applyTerraformDataOperationToState(base, operation, Object.fromEntries(scope));
@@ -795,7 +799,7 @@ async function applyProviderExecutionPlanInRuntime(
         const runtime = await getRuntime(operation);
         const schema = runtime.schema.resources.get(operation.type_name)!;
         const nullState = encodeDynamicValue({ ...nullValue(), type: schema.valueType }, schema.valueType);
-        const nullBytes = Buffer.from(nullState.msgpack ?? []);
+        const nullBytes = Buffer.from(nullState.msgpack!);
 
         if (operation.refresh_only) {
           const refreshed = decodeDynamicValue(readDynamic(operation.planned_state, 'Saved refreshed state is invalid.'), schema.valueType);
@@ -979,7 +983,40 @@ async function applyProviderExecutionPlanInRuntime(
         }
       }
     });
-    const executePhase = (steps: readonly ApplyStep[], reverse = false): Promise<void> => {
+    const executePhase = async (steps: readonly ApplyStep[], reverse = false): Promise<void> => {
+      // Built-in creates without hooks have no external side effects. Save them in
+      // bounded checkpoints while keeping the usual path for every other operation.
+      const pureCreates = !reverse && steps.length >= 32 && !ephemeralLeases.size &&
+        !(plan.action_invocations?.length) && steps.every((step) =>
+          step.kind === 'terraform_data' && step.operation.action === 'create' &&
+          !step.operation.module_address && !step.operation.deposed_key && !step.dependencies.length &&
+          step.operation.resource_block?.body.items.every((item) => item.kind === 'attribute'));
+      if (pureCreates) {
+        const creates = steps as readonly Extract<ApplyStep, { kind: 'terraform_data' }>[];
+        for (let offset = 0; offset < creates.length; offset += 128) {
+          const batch = creates.slice(offset, offset + 128);
+          const entries = batch.map(({ operation }) => ({
+            operation,
+            scope: Object.fromEntries(operation.resource_scope
+              ? conditionScope(operation.resource_scope, operation.module_address, operation.condition_scope_paths)
+              : new Map<string, TerraformValue>()),
+          }));
+          const values = await commitState('terraform_data state', (current) => {
+            const { source, values } = applyTerraformDataCreatesToState(current, entries);
+            return { source, result: values };
+          });
+          for (const [index, step] of batch.entries()) {
+            appliedValues.set(step.address, values[index] ?? null);
+            pendingApplySteps.delete(step.address);
+          }
+        }
+        refreshProviderModuleRuntime(
+          plan.provider_module_inputs ?? [], plan.provider_module_outputs ?? [], plan.provider_module_groups ?? [],
+          plan.provider_outputs, appliedValues, appliedData, appliedModuleOutputs, appliedModuleVariables,
+          plan.provider_ephemeral_operations ?? [], appliedEphemerals, markCondition,
+        );
+        return;
+      }
       const reversed = new Map<string, string[]>();
       if (reverse) {
         for (const step of steps) for (const dependency of step.dependencies) {
@@ -1007,26 +1044,26 @@ async function applyProviderExecutionPlanInRuntime(
     for (const removal of plan.provider_data_removals ?? []) {
       const source = removeProviderDataState(state, removal);
       const parsed = parseStateFile(source, plan.state_file);
-      if (parsed.diagnostics.length > 0 || !parsed.state) {
+      if (parsed.diagnostics.length > 0) {
         throw new Error(`Removed provider data source state cannot be saved: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
       }
       await persist(source);
-      state = parsed.state;
+      state = parsed.state!;
     }
 
     const lifecycleState = updateStateInstanceLifecycles(state, plan.lifecycle_state_updates ?? []);
     if (lifecycleState) {
       const parsed = parseStateFile(lifecycleState, plan.state_file);
-      if (!parsed.state || parsed.diagnostics.length) throw new Error('Resource lifecycle state cannot be saved.');
+      if (parsed.diagnostics.length) throw new Error('Resource lifecycle state cannot be saved.');
       await persist(lifecycleState);
-      state = parsed.state;
+      state = parsed.state!;
     }
     const dependencyState = updateStateInstanceDependencies(state, plan.dependency_state_updates ?? []);
     if (dependencyState) {
       const parsed = parseStateFile(dependencyState, plan.state_file);
-      if (!parsed.state || parsed.diagnostics.length) throw new Error('Resource dependency state cannot be saved.');
+      if (parsed.diagnostics.length) throw new Error('Resource dependency state cannot be saved.');
       await persist(dependencyState);
-      state = parsed.state;
+      state = parsed.state!;
     }
 
     refreshProviderModuleOutputs(
@@ -1051,11 +1088,11 @@ async function applyProviderExecutionPlanInRuntime(
       if (plan.outputs_changed) {
         const source = updateOutputState(state, outputs);
         const parsed = parseStateFile(source, plan.state_file);
-        if (parsed.diagnostics.length > 0 || !parsed.state) {
+        if (parsed.diagnostics.length > 0) {
           throw new Error(`Provider output state cannot be saved: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
         }
         await persist(source);
-        state = parsed.state;
+        state = parsed.state!;
       }
     }
     const checkResults: CheckResult[] = [];
@@ -1075,9 +1112,9 @@ async function applyProviderExecutionPlanInRuntime(
     const checkState = updateCheckResultsState(state, checkResults);
     if (checkState) {
       const parsed = parseStateFile(checkState, plan.state_file);
-      if (!parsed.state || parsed.diagnostics.length) throw new Error('Check results cannot be saved.');
+      if (parsed.diagnostics.length) throw new Error('Check results cannot be saved.');
       await persist(checkState);
-      state = parsed.state;
+      state = parsed.state!;
     }
     await persistNativeConditions();
     return renderJson(state.document);
@@ -1249,10 +1286,10 @@ export async function importProviderResourceState(
         false,
       );
       const parsed = parseStateFile(nextSource);
-      if (parsed.diagnostics.length > 0 || !parsed.state) {
+      if (parsed.diagnostics.length > 0) {
         throw new Error(`Imported state for ${address} cannot be saved: ${parsed.diagnostics.map((item) => item.summary).join('; ')}`);
       }
-      state = parsed.state;
+      state = parsed.state!;
     }
     return { source: incrementStateSnapshot(state), addresses, ...(generatedConfig ? { generatedConfig } : {}),
       ...(importIdentity ? { importIdentity } : {}) };
@@ -1377,7 +1414,7 @@ function restoreProviderOperationScope(
 }
 
 function encodeRuntimeScope(scope: ReadonlyMap<string, TerraformValue>): string {
-  return Buffer.from(encodeDynamicValue(objectValue(new Map(scope)), { kind: 'dynamic' }).msgpack ?? []).toString('base64');
+  return Buffer.from(encodeDynamicValue(objectValue(new Map(scope)), { kind: 'dynamic' }).msgpack!).toString('base64');
 }
 
 async function finalizeProviderOperation(
@@ -1433,8 +1470,8 @@ async function finalizeProviderOperation(
     return {
       ...operation,
       resource_scope: encodeRuntimeScope(scope),
-      resource_config: Buffer.from(encodeDynamicValue(config, schema.valueType).msgpack ?? []).toString('base64'),
-      planned_state: Buffer.from(encodeDynamicValue(finalPlanned, schema.valueType).msgpack ?? []).toString('base64'),
+      resource_config: Buffer.from(encodeDynamicValue(config, schema.valueType).msgpack!).toString('base64'),
+      planned_state: Buffer.from(encodeDynamicValue(finalPlanned, schema.valueType).msgpack!).toString('base64'),
       planned_private: '',
     };
   }
@@ -1502,8 +1539,8 @@ async function finalizeProviderOperation(
   return {
     ...operation,
     resource_scope: encodeRuntimeScope(scope),
-    resource_config: Buffer.from(configWire.msgpack ?? []).toString('base64'),
-    planned_state: Buffer.from(plannedWire.msgpack ?? []).toString('base64'),
+    resource_config: Buffer.from(configWire.msgpack!).toString('base64'),
+    planned_state: Buffer.from(plannedWire.msgpack!).toString('base64'),
     planned_private: plannedPrivate.toString('base64'),
     ...(plannedIdentity && identitySchema ? { planned_identity: identityBytes(plannedIdentity, identitySchema) } : {}),
   };
@@ -1872,54 +1909,6 @@ function deleteStepLogicalAddress(step: ApplyStep): string {
   return step.address;
 }
 
-function assertFinalPlanConsistency(initial: TerraformValue, final: TerraformValue, address: string, path = address): void {
-  if (initial.state === 'unknown') {
-    if (initial.type.kind !== 'dynamic' && initial.type.kind !== final.type.kind) {
-      throw new Error(`Provider ${address} returned a value of the wrong type at ${path}.`);
-    }
-    return;
-  }
-  if (initial.state !== final.state || initial.type.kind !== final.type.kind) {
-    throw new Error(`Provider ${address} changed a known planned value at ${path} during apply planning.`);
-  }
-  if (initial.state === 'null') return;
-  if (initial.type.kind === 'object' || initial.type.kind === 'map') {
-    if (final.type.kind !== 'object' && final.type.kind !== 'map') {
-      throw new Error(`Provider ${address} changed a known planned value at ${path} during apply planning.`);
-    }
-    const initialValues = initial.value as ReadonlyMap<string, TerraformValue>;
-    const finalValues = final.value as ReadonlyMap<string, TerraformValue>;
-    if (initialValues.size !== finalValues.size) throw new Error(`Provider ${address} changed known planned attributes at ${path} during apply planning.`);
-    for (const [name, value] of initialValues) {
-      const finalValue = finalValues.get(name);
-      if (!finalValue) throw new Error(`Provider ${address} removed the planned attribute ${path}.${name} during apply planning.`);
-      assertFinalPlanConsistency(value, finalValue, address, `${path}.${name}`);
-    }
-    return;
-  }
-  if (initial.type.kind === 'tuple' || initial.type.kind === 'list') {
-    if (final.type.kind !== 'tuple' && final.type.kind !== 'list') {
-      throw new Error(`Provider ${address} changed a known planned collection at ${path} during apply planning.`);
-    }
-    const initialValues = initial.value as readonly TerraformValue[];
-    const finalValues = final.value as readonly TerraformValue[];
-    if (initialValues.length !== finalValues.length) throw new Error(`Provider ${address} changed the planned collection length at ${path} during apply planning.`);
-    for (const [index, value] of initialValues.entries()) {
-      assertFinalPlanConsistency(value, finalValues[index]!, address, `${path}[${index}]`);
-    }
-    return;
-  }
-  if (initial.type.kind === 'set') {
-    if (!matchesPlannedValue(initial, final)) {
-      throw new Error(`Provider ${address} changed a known planned set at ${path} during apply planning.`);
-    }
-    return;
-  }
-  if (!terraformValuesEqual(initial, final)) {
-    throw new Error(`Provider ${address} changed a known planned value at ${path} during apply planning.`);
-  }
-}
-
 function assertWhollyKnown(value: TerraformValue, path: string): void {
   if (value.state === 'unknown') throw new Error(`Provider returned unknown value at ${path} after apply.`);
   if (value.state !== 'known') return;
@@ -2023,7 +2012,7 @@ function hasDynamicPayload(value: unknown): boolean {
   return bytes(record.msgpack).length > 0 || bytes(record.json).length > 0;
 }
 
-function assertNoWriteOnlyValues(value: TerraformValue, schema: ProviderBlockSchema, address: string): void {
+export function assertNoWriteOnlyValues(value: TerraformValue, schema: ProviderBlockSchema, address: string): void {
   if (value.state !== 'known' || value.type.kind !== 'object') return;
   const values = value.value as ReadonlyMap<string, TerraformValue>;
   for (const [name, attribute] of schema.attributes) {
@@ -2343,7 +2332,7 @@ function setDataInScope(scope: Map<string, TerraformValue>, address: string, val
   scope.set('data', objectValue(byType));
 }
 
-function parseScopedAddress(address: string, data: boolean): { moduleAddress?: string; type: string; name: string; key?: InstanceKey } | undefined {
+export function parseScopedAddress(address: string, data: boolean): { moduleAddress?: string; type: string; name: string; key?: InstanceKey } | undefined {
   const parts = addressSegments(address);
   let index = 0;
   while (parts[index] === 'module' && parts[index + 1]) index += 2;
@@ -2360,7 +2349,7 @@ function parseScopedAddress(address: string, data: boolean): { moduleAddress?: s
   return { ...(moduleAddress ? { moduleAddress } : {}), type: parts[index]!, ...instance };
 }
 
-function addressSegments(address: string): string[] {
+export function addressSegments(address: string): string[] {
   const parts: string[] = [];
   let current = '';
   let bracketDepth = 0;
@@ -2388,7 +2377,7 @@ function addressSegments(address: string): string[] {
   return parts;
 }
 
-function parseInstanceSegment(segment: string): { name: string; key?: InstanceKey } | undefined {
+export function parseInstanceSegment(segment: string): { name: string; key?: InstanceKey } | undefined {
   const opening = segment.lastIndexOf('[');
   if (opening < 0) return segment ? { name: segment } : undefined;
   if (!segment.endsWith(']')) return undefined;
@@ -2408,7 +2397,7 @@ function parseInstanceSegment(segment: string): { name: string; key?: InstanceKe
   }
 }
 
-function updateIndexedValue(current: TerraformValue | undefined, key: InstanceKey, value: TerraformValue | null): TerraformValue | undefined {
+export function updateIndexedValue(current: TerraformValue | undefined, key: InstanceKey, value: TerraformValue | null): TerraformValue | undefined {
   if (key.kind === 'number' && current?.state === 'known' && current.type.kind === 'object') {
     const entries = new Map(current.value as ReadonlyMap<string, TerraformValue>);
     const index = String(key.value);
@@ -2488,20 +2477,6 @@ function readDynamic(encoded: string, message: string): { readonly msgpack: Buff
   return { msgpack };
 }
 
-function dynamicMessage(value: unknown, message: string): { readonly msgpack?: Buffer; readonly json?: Buffer } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(message);
-  const record = value as Record<string, unknown>;
-  const msgpack = bytes(record.msgpack);
-  const json = bytes(record.json);
-  if (msgpack.length > 0) return { msgpack };
-  if (json.length > 0) return { json };
-  throw new Error(message);
-}
-
-function hasDeferredResult(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length > 0;
-}
-
 function isUnimplementedRpc(error: unknown): boolean {
   let current = error;
   while (current instanceof Error) {
@@ -2510,28 +2485,6 @@ function isUnimplementedRpc(error: unknown): boolean {
     current = record.cause;
   }
   return false;
-}
-
-function bytes(value: unknown): Buffer {
-  if (Buffer.isBuffer(value)) return value;
-  if (value instanceof Uint8Array) return Buffer.from(value);
-  return Buffer.alloc(0);
-}
-
-export function throwProviderDiagnostics(value: unknown, source: string, address?: string): void {
-  if (!Array.isArray(value)) return;
-  const errors: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'object' || item === null) throw new Error(`Provider ${source} returned an invalid diagnostic.`);
-    const diagnostic = item as Record<string, unknown>;
-    const severity = typeof diagnostic.severity === 'string' ? diagnostic.severity.toLowerCase() : 'error';
-    const summary = typeof diagnostic.summary === 'string' ? diagnostic.summary : 'Provider error';
-    const detail = typeof diagnostic.detail === 'string' ? diagnostic.detail : '';
-    const text = `${summary}${detail ? `: ${detail}` : ''}`;
-    if (severity === 'warning') process.stderr.write(`Warning from provider ${source}${address ? ` for ${address}` : ''}: ${text}\n`);
-    else errors.push(text);
-  }
-  if (errors.length > 0) throw new Error(`Provider ${source}${address ? ` for ${address}` : ''}: ${errors.join('\n')}`);
 }
 
 function property(value: JsonObject, name: string): JsonValue | undefined {

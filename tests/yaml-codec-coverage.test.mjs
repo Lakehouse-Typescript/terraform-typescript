@@ -87,6 +87,7 @@ test('encodes block strings and escapes values that cannot use block syntax', ()
 
 test('covers YAML document, tag, numeric, boolean, and mapping-key boundaries', () => {
   assert.equal(decodeTerraformYaml('---\n').state, 'null');
+  assert.throws(() => decodeTerraformYaml('# comment-only document\n'), /expecting value/);
   assert.throws(() => decodeTerraformYaml(''), /expecting value/);
   assert.throws(() => decodeTerraformYaml('items: [one'), /unexpected end|flow sequence|expected/i);
   assert.throws(() => decodeTerraformYaml('!!map [one]'), /can.t interpret sequence/);
@@ -101,4 +102,21 @@ test('covers YAML document, tag, numeric, boolean, and mapping-key boundaries', 
   assert.equal(decodeTerraformYaml('!!float +.Inf').value.numerator, 1n);
   assert.throws(() => decodeTerraformYaml('!!int 0x10000000000000000'), /cannot parse/);
   assert.throws(() => decodeTerraformYaml('!!int invalid'), /cannot parse/);
+});
+
+test('decodes YAML merge keys and scalar mapping keys', () => {
+  const merged = decodeTerraformYaml('base: &base {name: one}\ncopy: {<<: *base, extra: two}\n');
+  assert.equal(toJsonText(merged), '{"base":{"name":"one"},"copy":{"name":"one","extra":"two"}}');
+  assert.throws(() => decodeTerraformYaml('value: {<<: [one, two]}'), /cannot merge tuple into mapping/);
+  assert.equal(toJsonText(decodeTerraformYaml('1: one\ntrue: yes\n')), '{"1":"one","true":true}');
+});
+
+test('keeps timestamps with out-of-range time components as strings', () => {
+  for (const value of [
+    '2024-01-02T24:00:00Z',
+    '2024-01-02T03:60:00Z',
+    '2024-01-02T03:04:60Z',
+  ]) {
+    assert.equal(decodeTerraformYaml(value).type.kind, 'string');
+  }
 });

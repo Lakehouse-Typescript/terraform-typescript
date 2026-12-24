@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { providersLockCommand } from '../dist/providers/lock.js';
@@ -98,4 +98,50 @@ test('covers providers lock options, configuration loading, and help', async (t)
   assert.equal(await providersLockCommand(['-var-file=missing.tfvars'], root), 1);
   assert.match(output.stderr.slice(before), /Error|Invalid|Expected/);
   assert.doesNotMatch(output.stderr.slice(before), /missing\.tfvars/);
+
+  output.stdout = '';
+  output.stderr = '';
+  const mirrorRoot = mkdtempSync(join(tmpdir(), 'terraform-providers-lock-mirror-'));
+  const previousDirectory = process.cwd();
+  t.after(() => rmSync(mirrorRoot, { recursive: true, force: true }));
+  process.chdir(mirrorRoot);
+  try {
+    writeFileSync(join(mirrorRoot, 'main.tf'), `terraform {
+  required_providers {
+    example = {
+      source = "example/example"
+      version = "0.1.0"
+    }
+  }
+}
+`);
+    const operatingSystem = platform() === 'win32' ? 'windows' : platform();
+    const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
+    const directory = join(mirrorRoot, 'packages', 'registry.terraform.io', 'example', 'example', '0.1.0', `${operatingSystem}_${architecture}`);
+    mkdirSync(directory, { recursive: true });
+    const executable = join(directory, `terraform-provider-example_v0.1.0${operatingSystem === 'windows' ? '.exe' : ''}`);
+    writeFileSync(executable, 'provider package fixture');
+    if (process.platform !== 'win32') chmodSync(executable, 0o755);
+
+    const status = await providersLockCommand([
+      '-fs-mirror=packages',
+      `-platform=${operatingSystem}_${architecture}`,
+      'example/example',
+    ], mirrorRoot);
+
+    assert.equal(status, 0, output.stderr);
+    assert.match(output.stdout, /Locked 1 provider across 1 platform package/);
+    assert.match(readFileSync(join(mirrorRoot, '.terraform.lock.hcl'), 'utf8'), /example\/example/u);
+
+    const capturedWrite = process.stdout.write;
+    process.stdout.write = () => { throw 'lock output stream failed'; };
+    try {
+      assert.equal(await providersLockCommand(['--help'], mirrorRoot), 1);
+      assert.match(output.stderr, /Error locking providers: lock output stream failed/u);
+    } finally {
+      process.stdout.write = capturedWrite;
+    }
+  } finally {
+    process.chdir(previousDirectory);
+  }
 });

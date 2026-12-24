@@ -87,6 +87,9 @@ test('remote state decodes typed outputs, clears default marks, and reports miss
 
   const invalidOutputDirectory = stateFile(t, { invalid: { type: 'string' } });
   await assert.rejects(readRemoteState(remoteConfig(), invalidOutputDirectory), /Unable to read remote state|Invalid remote state output/);
+
+  const primitiveOutputDirectory = stateFile(t, { invalid: 'not an object' });
+  await assert.rejects(readRemoteState(remoteConfig(), primitiveOutputDirectory), /Invalid remote state output/);
 });
 
 test('remote state equality checks object shape, nulls, values, and sensitive marks', () => {

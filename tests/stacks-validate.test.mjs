@@ -107,6 +107,8 @@ output "result" { value = terraform_data.example.output }
   const lines = command.stdout.trim().split('\n');
   assert.equal(lines[0], '.');
   assert.deepEqual(JSON.parse(lines[1]), { error_count: 0, format_version: '1.0', valid: true, warning_count: 0 });
+  const textCommand = run(root, '-json', '-json=false');
+  assert.match(textCommand.stdout, /Success! Terraform Stacks configuration is valid/);
   assert.match(run(root, '-help').stdout, /-json/);
   assert.equal(run(root, '-unknown').status, 1);
 });
@@ -142,6 +144,9 @@ output "missing" {
   const events = command.stdout.trim().split('\n').slice(1).map(JSON.parse);
   assert.equal(events.at(-1).valid, false);
   assert.equal(events.at(-1).error_count, actual.length);
+  const plainCommand = run(root);
+  assert.equal(plainCommand.status, 1);
+  assert.match(plainCommand.stderr, /Call to unknown function/);
 });
 
 test('reports structural errors before evaluating component inputs', async (t) => {
@@ -152,6 +157,29 @@ test('reports structural errors before evaluating component inputs', async (t) =
   assert.ok(!actual.includes('Missing required inputs for component'));
   write(root, 'main.tfcomponent.hcl', 'variable "bad" { type = unsupported }\n');
   assert.deepEqual(await summaries(root), ['Invalid type specification']);
+});
+
+test('validates unknown and malformed component inputs while building module interfaces', async (t) => {
+  const root = fixture(t, `
+variable "inputs" { type = map(string) }
+locals { deferred = local.not_declared }
+component "deferred" {
+  source = "./module"
+  inputs = var.inputs
+}
+component "invalid" {
+  source = "./module"
+  inputs = []
+}
+`);
+  write(root, 'module/main.tf', `variable "name" { type = string }
+variable "uses_default_type" {}
+module "without_source" {}
+`);
+
+  const actual = await summaries(root);
+  assert.ok(actual.includes('Reference to undeclared local value'), JSON.stringify(actual));
+  assert.ok(actual.includes('Invalid inputs for component'), JSON.stringify(actual));
 });
 
 test('checks provider bindings and configuration schemas', async (t) => {
@@ -183,6 +211,11 @@ test('reports missing modules, unsupported versions, and stale bundles', async (
   assert.deepEqual(await summaries(root), ['Unsupported version constraints']);
   write(root, 'main.tfcomponent.hcl', 'component "app" { source = "git::https://example.test/module.git" }\n');
   assert.deepEqual(await summaries(root), ['Incomplete source bundle']);
+});
+
+test('rejects empty component source addresses', async (t) => {
+  const root = fixture(t, 'component "empty" { source = "" }\n');
+  assert.deepEqual(await summaries(root), ['Invalid source address']);
 });
 
 test('validates removed components and inherited provider bindings in nested modules', async (t) => {
@@ -230,6 +263,8 @@ test('validates provider selections and checks installed package hashes', async 
   assert.deepEqual(await summaries(root), ['Unsupported argument']);
   write(root, '.terraform.lock.hcl', 'provider "hashicorp/example" { version = "1.0.0" }\n');
   assert.deepEqual(await summaries(root), ['Non-normalized provider source address']);
+  write(root, '.terraform.lock.hcl', 'provider "registry.terraform.io/hashicorp/example" {\n version = "1.0.0"\n constraints = "invalid"\n}\n');
+  assert.deepEqual(await summaries(root), ['Invalid provider version constraints']);
   write(root, '.terraform.lock.hcl', '');
   write(root, 'main.tfcomponent.hcl', 'required_providers { example = { source = "hashicorp/example", version = ">= 2.0.0" } }\n');
   assert.deepEqual(await summaries(root), ['Provider missing from lockfile']);
@@ -276,9 +311,11 @@ provider "other" "default" {}
 required_providers { terraform = { source = "terraform.io/builtin/terraform" } }
 required_providers { terraform = { source = "terraform.io/builtin/terraform" } }
 variable "broken" { type = unsupported }
+variable "bad name" { type = string }
 output "missing" {
   type = string
 }
+output "no_type" { value = "ready" }
 variable "bad_default" {
   type = string
   default = {}
@@ -301,6 +338,7 @@ locals {
     'Duplicate config block',
     'Duplicate provider requirements',
     'Duplicate local value definition',
+    'Invalid variable name',
     'Invalid type specification',
     'Invalid default value for input variable',
     'Missing required argument',

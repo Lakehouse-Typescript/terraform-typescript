@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
+import { readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
@@ -90,6 +92,7 @@ test('reports missing or invalid planning option values before loading configura
     [['plan', '-state-out'], /Option -state-out requires a path/],
     [['plan', '-backup'], /Option -backup requires a path/],
     [['plan', '-replace'], /Option -replace requires a resource instance address/],
+    [['plan', '-replace='], /Option -replace requires a resource instance address/],
     [['plan', '-replace=data.example_lookup.item'], /requires a managed resource address/],
     [['plan', '-generate-config-out'], /Option -generate-config-out requires a path/],
     [['plan', '-generate-config-out=-out'], /Option -generate-config-out requires a path/],
@@ -188,6 +191,13 @@ test('applies unchanged saved plans with human and JSON output', (t) => {
   const planned = run(['plan', '-out=saved']);
   assert.equal(planned.status, 0, planned.output);
 
+  const shownHuman = run(['show', 'saved']);
+  assert.equal(shownHuman.status, 0, shownHuman.output);
+  assert.match(shownHuman.output, /No changes/u);
+  const shownJson = run(['show', '-json', 'saved']);
+  assert.equal(shownJson.status, 0, shownJson.output);
+  assert.match(shownJson.output, /"format_version"/u);
+
   const human = run(['apply', '-auto-approve', 'saved']);
   assert.equal(human.status, 0, human.output);
   assert.match(human.output, /Apply complete! No changes were made/u);
@@ -195,6 +205,99 @@ test('applies unchanged saved plans with human and JSON output', (t) => {
   const json = run(['apply', '-auto-approve', '-json', 'saved']);
   assert.equal(json.status, 0, json.output);
   assert.match(json.output, /Apply complete/u);
+});
+
+test('applies legacy saved plans without a planning mode and reports configuration errors', async (t) => {
+  const legacyProject = configuredCommand(t, 'terraform {}\n');
+  const planned = legacyProject.run(['plan', '-out=saved']);
+  assert.equal(planned.status, 0, planned.output);
+
+  const archive = await readTerraformPlanArchive(readFileSync(join(legacyProject.directory, 'saved')));
+  const embedded = readEmbeddedTerraformPlan(archive);
+  assert.ok(embedded);
+  const legacyPlan = { ...embedded };
+  delete legacyPlan.planning_mode;
+  writeFileSync(join(legacyProject.directory, 'legacy'), JSON.stringify(legacyPlan));
+
+  const applied = legacyProject.run(['apply', '-auto-approve', 'legacy']);
+  assert.equal(applied.status, 0, applied.output);
+  assert.match(applied.output, /No changes were made/u);
+
+  const invalidProject = configuredCommand(t, 'terraform {}\n');
+  const invalidPlan = invalidProject.run(['plan', '-out=saved']);
+  assert.equal(invalidPlan.status, 0, invalidPlan.output);
+  writeFileSync(join(invalidProject.directory, 'main.tf'), 'variable "broken" {\n');
+
+  const rejected = invalidProject.run(['apply', '-auto-approve', 'saved']);
+  assert.equal(rejected.status, 1, rejected.output);
+  assert.match(rejected.output, /Expected closing brace to end the block/u);
+});
+
+test('returns failures when configuration or state loading prevents plan creation', (t) => {
+  const invalidConfiguration = configuredCommand(t, 'variable "broken" {\n');
+  for (const commandName of ['plan', 'apply', 'destroy', 'refresh']) {
+    const result = invalidConfiguration.run(commandName === 'apply' || commandName === 'destroy'
+      ? [commandName, '-auto-approve'] : [commandName]);
+    assert.equal(result.status, 1, `${commandName}: ${result.output}`);
+    assert.match(result.output, /Expected closing brace to end the block/u, commandName);
+  }
+
+  const invalidState = configuredCommand(t, 'terraform {}\n');
+  writeFileSync(join(invalidState.directory, 'terraform.tfstate'), 'invalid state');
+  for (const commandName of ['plan', 'apply', 'destroy', 'refresh']) {
+    const result = invalidState.run(commandName === 'apply' || commandName === 'destroy'
+      ? [commandName, '-auto-approve'] : [commandName]);
+    assert.equal(result.status, 1, `${commandName}: ${result.output}`);
+    assert.match(result.output, /JSON|state|invalid/u, commandName);
+  }
+});
+
+test('checks saved plan modes, refresh settings, and current state before apply', async (t) => {
+  const { directory, run } = configuredCommand(t, 'resource "terraform_data" "item" { input = "ready" }\n');
+  const planned = run(['plan', '-out=saved']);
+  assert.equal(planned.status, 0, planned.output);
+
+  const archive = await readTerraformPlanArchive(readFileSync(join(directory, 'saved')));
+  const savedPlan = readEmbeddedTerraformPlan(archive);
+  assert.ok(savedPlan);
+  writeFileSync(join(directory, 'mismatch'), JSON.stringify({ ...savedPlan, state_file: 'alternate.tfstate' }));
+  const mismatchedState = run(['apply', '-auto-approve', 'mismatch']);
+  assert.equal(mismatchedState.status, 1, mismatchedState.output);
+  assert.match(mismatchedState.output, /different state backend/u);
+
+  const refreshOnly = run(['apply', '-refresh-only', 'saved']);
+  assert.equal(refreshOnly.status, 1);
+  assert.match(refreshOnly.output, /different planning mode than -refresh-only/u);
+  const destroy = run(['apply', '-destroy', 'saved']);
+  assert.equal(destroy.status, 1);
+  assert.match(destroy.output, /different planning mode than -destroy/u);
+
+  writeFileSync(join(directory, 'terraform.tfstate'), 'invalid state');
+  const invalidState = run(['apply', '-auto-approve', 'saved']);
+  assert.equal(invalidState.status, 1);
+  assert.match(invalidState.output, /state|JSON|invalid/u);
+});
+
+test('applies targeted saved plans and shows plans created without refresh', (t) => {
+  const { directory, run } = configuredCommand(t, [
+    'resource "terraform_data" "selected" { input = "selected" }',
+    'resource "terraform_data" "unselected" { input = "unselected" }',
+  ].join('\n'));
+  const targeted = run(['plan', '-target=terraform_data.selected', '-out=targeted']);
+  assert.equal(targeted.status, 0, targeted.output);
+  const applied = run(['apply', '-auto-approve', 'targeted']);
+  assert.equal(applied.status, 0, applied.output);
+  const directTargeted = run(['apply', '-auto-approve', '-json', '-target=terraform_data.selected']);
+  assert.equal(directTargeted.status, 0, directTargeted.output);
+  assert.match(directTargeted.output, /target/u);
+  const state = JSON.parse(readFileSync(join(directory, 'terraform.tfstate'), 'utf8'));
+  assert.deepEqual(state.resources.map((resource) => resource.name), ['selected']);
+
+  const noRefresh = run(['plan', '-refresh=false', '-out=no-refresh']);
+  assert.equal(noRefresh.status, 0, noRefresh.output);
+  const shown = run(['show', '-json', 'no-refresh']);
+  assert.equal(shown.status, 1);
+  assert.match(shown.output, /resource refresh enabled/u);
 });
 
 test('applies unchanged configuration directly with human and JSON output', (t) => {
@@ -207,6 +310,55 @@ test('applies unchanged configuration directly with human and JSON output', (t) 
   const json = run(['apply', '-auto-approve', '-json']);
   assert.equal(json.status, 0, json.output);
   assert.match(json.output, /"operation":"apply"/u);
+});
+
+test('reads state outputs as JSON, raw scalars, and formatted values', (t) => {
+  const { run } = configuredCommand(t, `
+output "text" { value = "ready" }
+output "number" { value = 42 }
+output "flag" { value = true }
+output "object" { value = { answer = 42 } }
+output "secret" {
+  value = "hidden"
+  sensitive = true
+}
+`);
+  const applied = run(['apply', '-auto-approve']);
+  assert.equal(applied.status, 0, applied.output);
+
+  const allJson = run(['output', '-json']);
+  assert.equal(allJson.status, 0, allJson.output);
+  const outputValues = JSON.parse(allJson.output);
+  assert.equal(outputValues.text.value, 'ready');
+  assert.equal(outputValues.number.value, 42);
+  assert.equal(outputValues.flag.value, true);
+
+  const human = run(['output']);
+  assert.equal(human.status, 0, human.output);
+  assert.match(human.output, /secret = \(sensitive value\)/u);
+
+  for (const [name, expected] of [['text', 'ready'], ['number', '42'], ['flag', 'true']]) {
+    const raw = run(['output', '-raw', name]);
+    assert.equal(raw.status, 0, raw.output);
+    assert.equal(raw.output, expected);
+  }
+
+  const selected = run(['output', 'text']);
+  assert.equal(selected.status, 0, selected.output);
+  assert.equal(selected.output, '"ready"\n');
+  const selectedJson = run(['output', '-json', 'text']);
+  assert.equal(selectedJson.status, 0, selectedJson.output);
+  assert.equal(selectedJson.output, '"ready"\n');
+
+  const missing = run(['output', 'missing']);
+  assert.equal(missing.status, 1);
+  assert.match(missing.output, /not present in state/u);
+  const unsupportedRaw = run(['output', '-raw', 'object']);
+  assert.equal(unsupportedRaw.status, 1);
+  assert.match(unsupportedRaw.output, /only supports string, number, and boolean/u);
+  const conflictingModes = run(['output', '-raw', '-json']);
+  assert.equal(conflictingModes.status, 1);
+  assert.match(conflictingModes.output, /cannot be used together/u);
 });
 
 test('cancels a changed apply when interactive approval is unavailable', (t) => {

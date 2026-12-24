@@ -84,6 +84,33 @@ resource "terraform_data" "item" {
   assert.deepEqual(project.readEvents().map((event) => event.message), ['called', 'called']);
 });
 
+test('runs destroy and create lifecycle actions during replacement', { skip }, (t) => {
+  const project = fixture(t, `
+variable "value" { default = "one" }
+action "example_record" "run" {
+  config { message = "replaced" }
+}
+resource "terraform_data" "item" {
+  input = var.value
+  triggers_replace = var.value
+  lifecycle {
+    action_trigger {
+      events = [before_destroy, after_destroy, before_create, after_create]
+      actions = [action.example_record.run]
+    }
+  }
+}
+`);
+  project.run(['apply', '-auto-approve']);
+  project.clearEvents();
+
+  project.run(['apply', '-auto-approve', '-var=value=two']);
+
+  assert.deepEqual(project.readEvents().map((event) => event.message), ['replaced', 'replaced', 'replaced', 'replaced']);
+  const state = JSON.parse(readFileSync(join(project.directory, 'terraform.tfstate'), 'utf8'));
+  assert.equal(state.resources[0].instances[0].attributes.input.value, 'two');
+});
+
 test('reevaluates a false lifecycle action condition during apply', { skip }, (t) => {
   const project = fixture(t, `
 variable "value" { default = "no" }

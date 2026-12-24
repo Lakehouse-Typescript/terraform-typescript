@@ -112,4 +112,11 @@ test('reports provider binding source conflicts and invalid alias expressions', 
 
   assert.throws(() => createProviderConfigurationBindings(configuration('provider "example" { alias = var.alias }'), [], {}),
     /alias must be a string literal/);
+  const requirement = [{ localName: 'example', source: 'registry.terraform.io/acme/example' }];
+  assert.throws(() => createProviderConfigurationBindings(
+    configuration('provider "example" { alias = var.alias }'), requirement, {},
+  ), /alias must be a string literal/);
+  assert.throws(() => createProviderConfigurationBindings(
+    configuration('provider "example" { alias = 1 }'), requirement, {},
+  ), /alias must be a string literal/);
 });

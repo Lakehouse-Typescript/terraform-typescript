@@ -246,7 +246,6 @@ function renderOutputChangesFromSnapshot(
     if (targeted && !planned.has(name)) continue;
     const before = beforeOutputs.get(name);
     const after = planned.get(name);
-    if (!before && !after) continue;
     const beforeValue = outputField(before, 'value');
     const afterValue = after ? renderTerraformValueJson(after.value) : undefined;
     const beforeSensitive = outputField(before, 'sensitive');
@@ -295,11 +294,11 @@ function containsUnknownValue(value: TerraformValue): boolean {
 
 function parseRequiredState(source: string, filename: string): StateFileV4 {
   const result = parseStateFile(source, filename);
-  if (!result.state || result.diagnostics.length > 0) {
+  if (result.diagnostics.length > 0) {
     const detail = result.diagnostics.map((item) => item.summary).join('; ');
     throw new Error(`Unable to produce plan JSON from ${filename}${detail ? `: ${detail}` : '.'}`);
   }
-  return result.state;
+  return result.state!;
 }
 
 function hasProviderWork(plan: ExecutionPlan): boolean {

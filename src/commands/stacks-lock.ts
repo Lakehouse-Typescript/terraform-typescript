@@ -133,11 +133,7 @@ export async function stacksProvidersLockCommand(
         platforms.push({ os: match[1].toLowerCase(), architecture: match[2].toLowerCase() });
       } else if (argument !== '-no-color') throw new Error(`Unknown providers-lock option ${JSON.stringify(argument)}.`);
     }
-    if (!platforms.length) {
-      const os = platform() === 'win32' ? 'windows' : platform();
-      const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
-      platforms = [{ os: 'linux', architecture: 'amd64' }, { os, architecture }];
-    }
+    if (!platforms.length) platforms = stackLockDefaultPlatforms();
     platforms = [...new Map(platforms.map((target) => [`${target.os}_${target.architecture}`, target])).values()];
     const directory = process.cwd();
     const configuration = await readStackProviderRequirements(directory);
@@ -157,7 +153,14 @@ export async function stacksProvidersLockCommand(
   }
 }
 
-function expressionName(expression: Expression): string | undefined {
+export function stackLockDefaultPlatforms(targetPlatform = platform(), targetArchitecture = arch()): ProviderMirrorPlatform[] {
+  const os = targetPlatform === 'win32' ? 'windows' : targetPlatform;
+  const architecture = targetArchitecture === 'x64' ? 'amd64'
+    : targetArchitecture === 'ia32' ? '386' : targetArchitecture;
+  return [{ os: 'linux', architecture: 'amd64' }, { os, architecture }];
+}
+
+export function expressionName(expression: Expression): string | undefined {
   if (expression.kind === 'variable') return expression.name;
   if (expression.kind === 'literal' && expression.literalType === 'string') return String(expression.value);
   if (expression.kind === 'traversal' && !expression.steps.length) return expression.root;
@@ -165,14 +168,14 @@ function expressionName(expression: Expression): string | undefined {
   return undefined;
 }
 
-function literalString(expression: Expression): string | undefined {
+export function literalString(expression: Expression): string | undefined {
   if (expression.kind === 'group') return literalString(expression.expression);
   if (expression.kind !== 'literal' || expression.literalType !== 'string') return undefined;
   const value = String(expression.value);
   return /\$\{|%\{/.test(value) ? undefined : value;
 }
 
-function jsonString(value: JsonValue | undefined): string | undefined {
+export function jsonString(value: JsonValue | undefined): string | undefined {
   return value?.kind === 'string' && !/\$\{|%\{/.test(value.value) ? value.value : undefined;
 }
 

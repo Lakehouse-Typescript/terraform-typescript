@@ -51,6 +51,7 @@ test('dependency tasks drain running work after failure and stop scheduling', as
   gate.resolve();
   assert.match((await outcome).message, /failed/);
   assert.deepEqual(started, ['fail', 'running']);
+  await assert.rejects(run([task('only')], 1, async () => { throw new Error('single failure'); }), /single failure/);
 });
 
 test('dependency tasks report cycles, duplicate keys and invalid limits', async () => {
@@ -62,6 +63,7 @@ test('dependency tasks report cycles, duplicate keys and invalid limits', async 
 });
 
 test('shared work limit releases slots after errors', async () => {
+  assert.throws(() => new WorkLimit(0), /positive integer/);
   const limit = new WorkLimit(1);
   const gate = deferred();
   const started = [];

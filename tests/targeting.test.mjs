@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { parseTargetAddress } from '../dist/operations/targeting.js';
+import { loadConfiguration } from '../dist/config/loader.js';
+import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
+import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const reference = process.env.TERRAFORM_REFERENCE;
@@ -71,9 +73,28 @@ test('target addresses parse modules, resources, data and keys', () => {
     assert.doesNotThrow(() => parseTargetAddress(address));
   }
   for (const address of ['var.name', 'local.value', 'terraform_data', 'terraform_data.item[var.key]',
-    'terraform_data.item[*]', 'module', 'module.child.output.value.extra']) {
+    'terraform_data.item[*]', 'terraform_data.item[-1]', 'terraform_data.item[9007199254740992]',
+    'module', 'module.child.output.value.extra']) {
     assert.throws(() => parseTargetAddress(address));
   }
+});
+
+test('selects resource targets with aliased provider dependencies', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-target-provider-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'main.tf'), `provider "example" { alias = "west" }
+resource "example_item" "item" {
+  provider = example.west
+  name = "one"
+}
+`);
+  const configuration = await loadConfiguration(directory);
+  assert.deepEqual(configuration.diagnostics, []);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const root = { address: '', name: 'root', source: '', directory, configuration, children: [] };
+  const selection = createTargetSelection(root, [parseTargetAddress('example_item.item')], false, state);
+  assert.equal(selection.allowsAddress('example_item.item'), true);
 });
 
 function targetCases(t, useReference) {

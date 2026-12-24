@@ -78,7 +78,7 @@ test('normalizes AzureRM metadata host settings and environment variables', (t) 
 
 test('validates metadata hosts and responses', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('unavailable', { status: 503 }));
-  for (const host of ['https://example.test', 'example.test/path', 'user@example.test', 'example.test?query']) {
+  for (const host of ['https://example.test', 'example.test/path', 'user@example.test', 'example.test?query', '[']) {
     await assert.rejects(resolveAzureCloud({ metadataHost: host }), /metadata_host must be a hostname/);
   }
   assert.equal(fetch.mock.callCount(), 0);
@@ -88,6 +88,7 @@ test('validates metadata hosts and responses', async (t) => {
     [JSON.stringify({ ...metadata, resourceManager: '' }), /missing resourceManager/],
     [JSON.stringify({ ...metadata, microsoftGraphResourceId: '' }), /missing microsoftGraphResourceId/],
     [JSON.stringify({ ...metadata, resourceManager: 'http://management.example.test' }), /HTTPS endpoint/],
+    [JSON.stringify({ ...metadata, resourceManager: 'https://[' }), /HTTPS endpoint/],
     [JSON.stringify({ ...metadata, suffixes: { storage: 'evil.test/path' } }), /DNS suffix/],
   ]) {
     fetch.mock.mockImplementation(async () => new Response(body));

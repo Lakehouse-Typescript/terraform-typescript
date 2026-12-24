@@ -60,3 +60,16 @@ test('reports invalid strings, numbers, trailing content, and CRLF positions', (
 
   assert.deepEqual(parseHclJson('{"one":1,"two":2}').value.properties.map(({ key }) => key), ['one', 'two']);
 });
+
+test('reports unterminated JSON containers and strings', () => {
+  const object = parseHclJson('{"value": 1');
+  assert.ok(object.diagnostics.some(({ summary }) => /close JSON object/u.test(summary)));
+
+  const array = parseHclJson('[1');
+  assert.ok(array.diagnostics.some(({ summary }) => /close JSON array/u.test(summary)));
+
+  for (const source of ['"unfinished', '"unfinished\n']) {
+    const parsed = parseHclJson(source);
+    assert.ok(parsed.diagnostics.some(({ summary }) => /Unterminated JSON string/u.test(summary)));
+  }
+});

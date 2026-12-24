@@ -192,6 +192,15 @@ test('resolves dynamic collection and object element types during conversion', (
   assert.throws(() => convertValueToType(listValue([
     object({ x: stringValue('x') }), tupleValue([stringValue('x')]),
   ]), { kind: 'list', elementType: dynamicType }), /single compatible type/);
+
+  const nullList = convertValueToType(nullValue({ kind: 'list', elementType: dynamicType }), {
+    kind: 'list', elementType: dynamicType,
+  });
+  const nullMap = convertValueToType(nullValue({ kind: 'map', elementType: dynamicType }), {
+    kind: 'map', elementType: dynamicType,
+  });
+  assert.equal(nullList.state, 'null');
+  assert.equal(nullMap.state, 'null');
 });
 
 test('detects dynamic types recursively and unifies Terraform type shapes', () => {
@@ -310,4 +319,25 @@ test('resolves null collections and compares structurally compatible candidates'
   ]);
   assert.equal(preferredObject.kind, 'list');
   assert.equal(preferredObject.elementType.kind, 'object');
+});
+
+test('resolves nested concrete constraints from mapped and unknown object values', () => {
+  const nestedList = convertValueToType(listValue([listValue([stringValue('one')])]), {
+    kind: 'list', elementType: { kind: 'list', elementType: dynamicType },
+  });
+  assert.equal(nestedList.type.elementType.elementType, stringType);
+
+  const nestedMap = convertValueToType(mapValue(new Map([
+    ['one', mapValue(new Map([['value', numberValue('1')]]))],
+  ])), { kind: 'map', elementType: { kind: 'map', elementType: numberType } });
+  assert.equal(nestedMap.type.elementType.elementType, numberType);
+
+  const objectConstraint = { kind: 'object', attributes: new Map([['name', dynamicType]]) };
+  const fromMap = convertValueToType(mapValue(new Map([['name', stringValue('mapped')]])), objectConstraint);
+  assert.equal(fromMap.value.get('name').value, 'mapped');
+
+  const unknownWithoutName = convertValueToType(unknownValue({
+    kind: 'object', attributes: new Map([['other', numberType]]),
+  }), objectConstraint);
+  assert.equal(unknownWithoutName.type.attributes.get('name'), dynamicType);
 });

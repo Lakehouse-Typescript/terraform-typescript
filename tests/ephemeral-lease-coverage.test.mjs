@@ -61,6 +61,22 @@ test('ephemeral leases renew private state, report diagnostics, and close active
   assert.equal(client.calls.at(-1).method, 'closeEphemeralResource');
 });
 
+test('does not reschedule a renewal while close waits for it', async () => {
+  let finishRenewal;
+  const client = connection((method) => method === 'renewEphemeralResource'
+    ? new Promise((resolve) => { finishRenewal = resolve; })
+    : { diagnostics: [] });
+  const lease = new ProviderEphemeralLease(client.value, 'example_token', () => undefined, Buffer.alloc(0), { seconds: 0 });
+  await waitForRenewal();
+  assert.equal(typeof finishRenewal, 'function');
+
+  const closing = lease.close();
+  finishRenewal({ private: Buffer.from('renewed'), diagnostics: [], renew_at: { seconds: 60 } });
+  await closing;
+
+  assert.deepEqual(client.calls.map((call) => call.method), ['renewEphemeralResource', 'closeEphemeralResource']);
+});
+
 test('ephemeral renewal failures remain observable and close still releases the lease', async () => {
   const failure = new Error('renewal failed');
   const client = connection((method) => {

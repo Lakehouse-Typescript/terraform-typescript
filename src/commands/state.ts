@@ -70,11 +70,10 @@ export async function stateCommand(args: readonly string[] = []): Promise<number
     for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
     return 1;
   }
-  if (!result.state) return 1;
   if (!result.found) return reportNoStateFile();
 
   if (subcommand === 'pull') {
-    process.stdout.write(`${renderJson(result.state.document)}\n`);
+    process.stdout.write(`${renderJson(result.state!.document)}\n`);
     return 0;
   }
   return 1;
@@ -120,7 +119,6 @@ async function stateShowCommand(
       else for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    if (!result.state) return 1;
     if (!result.found) {
       if (showOptions.json) {
         process.stdout.write(`${renderStateShowDiagnostics([{
@@ -133,7 +131,8 @@ async function stateShowCommand(
       return reportNoStateFile();
     }
 
-    const entry = stateInstances(result.state).find((instance) =>
+    const state = result.state!;
+    const entry = stateInstances(state).find((instance) =>
       instance.address === showOptions.address && instance.instance.deposed === undefined);
     if (!entry) {
       const detail = 'This command requires an address that references one specific instance. To view available instances, use "terraform-ts state list" and modify the address to reference a single instance.';
@@ -157,7 +156,7 @@ async function stateShowCommand(
       : entry.instance.attributes?.kind === 'object'
         ? readTerraformDataAttributes(entry.instance.attributes, entry.instance.sensitiveAttributes)
         : undefined;
-    const renderedResource = stateShowResource(result.state, entry.resource, entry.instance, entry.address, value, !showOptions.json);
+    const renderedResource = stateShowResource(state, entry.resource, entry.instance, entry.address, value, !showOptions.json);
     if (showOptions.json) {
       process.stdout.write(`${renderStateShowDiagnostics([], renderedResource)}\n`);
     } else {
@@ -365,10 +364,9 @@ async function listStateCommand(
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    if (!result.state) return 1;
     if (!result.found) return reportNoStateFile();
 
-    const allEntries = stateInstances(result.state);
+    const allEntries = stateInstances(result.state!);
     const selectedAddresses = new Set<string>();
     if (options.addresses.length > 0) {
       for (const address of options.addresses) {
@@ -452,10 +450,9 @@ async function stateIdentitiesCommand(
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    if (!result.state) return 1;
     if (!result.found) return reportNoStateFile();
 
-    const entries = stateInstances(result.state);
+    const entries = stateInstances(result.state!);
     const selectedAddresses = new Set<string>();
     if (options.addresses.length > 0) {
       for (const address of options.addresses) {
@@ -478,7 +475,7 @@ async function stateIdentitiesCommand(
     const output: JsonObject = {
       kind: 'object',
       properties,
-      range: result.state.document.range,
+      range: result.state!.document.range,
     };
     process.stdout.write(`${renderJson(output)}\n`);
     return 0;
@@ -589,7 +586,7 @@ async function replaceProviderCommand(
     }
 
     const validated = parseStateFile(replacement.source, location.filename);
-    if (validated.diagnostics.length > 0 || !validated.state) {
+    if (validated.diagnostics.length > 0) {
       for (const diagnostic of validated.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
@@ -743,16 +740,17 @@ async function removeStateCommand(location: import('../state/local-backend.js').
     }
     if (options.lock) releaseLock = await acquireStateLocationLock(location, options.lockTimeoutMs, 'state rm');
     const result = await readStateLocation(location);
-    if (result.diagnostics.length > 0 || !result.state) {
+    if (result.diagnostics.length > 0) {
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    const selectedAddresses = selectStateAddresses(result.state, options.addresses);
+    const state = result.state!;
+    const selectedAddresses = selectStateAddresses(state, options.addresses);
     if (options.dryRun) {
       for (const address of selectedAddresses) process.stdout.write(`Would remove ${address}\n`);
       return 0;
     }
-    const updated = removeStateInstances(result.state, selectedAddresses);
+    const updated = removeStateInstances(state, selectedAddresses);
     await backupStateLocation(location, result.source, options.backupFilename, process.cwd());
     await writeStateLocation(location, updated, options.backupFilename);
     for (const address of selectedAddresses) process.stdout.write(`Removed ${address} from state.\n`);
@@ -790,23 +788,24 @@ async function moveStateCommand(location: import('../state/local-backend.js').Lo
     }
     if (options.lock) releaseLock = await acquireStateLocationLock(location, options.lockTimeoutMs, 'state mv');
     const result = await readStateLocation(location);
-    if (result.diagnostics.length > 0 || !result.state) {
+    if (result.diagnostics.length > 0) {
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
+    const state = result.state!;
     const [sourceAddress, destinationAddress] = options.addresses as [string, string];
     const moduleMove = isTerraformModuleAddress(sourceAddress) || isTerraformModuleAddress(destinationAddress);
-    const movedModule = moduleMove ? moveStateModuleAddress(result.state, sourceAddress, destinationAddress) : undefined;
+    const movedModule = moduleMove ? moveStateModuleAddress(state, sourceAddress, destinationAddress) : undefined;
     if (moduleMove && !movedModule) throw new Error('The source module does not match any state.');
-    const moved = movedModule ?? moveStateAddress(result.state, sourceAddress, destinationAddress);
+    const moved = movedModule ?? moveStateAddress(state, sourceAddress, destinationAddress);
     const entries = movedModule?.modules ?? moved.moves;
     if (options.dryRun) {
       for (const entry of entries) process.stdout.write(`Would move ${entry.from} to ${entry.to}\n`);
       return 0;
     }
     const parsed = parseStateFile(moved.source, filename);
-    if (!parsed.state || parsed.diagnostics.length) throw new Error('Moved state is invalid.');
-    const source = clearStateDependencies(parsed.state, movedDependencyMatcher(parsed.state, sourceAddress));
+    if (parsed.diagnostics.length) throw new Error('Moved state is invalid.');
+    const source = clearStateDependencies(parsed.state!, movedDependencyMatcher(parsed.state!, sourceAddress));
     await backupStateLocation(location, result.source, options.backupFilename, process.cwd());
     await writeStateLocation(location, source, options.backupFilename);
     for (const entry of entries) process.stdout.write(`Moved ${entry.from} to ${entry.to}.\n`);
@@ -887,21 +886,22 @@ async function pushStateCommand(
     }
     const source = await readStateInput(options.path);
     const parsed = parseStateFile(source, options.path === '-' ? 'stdin' : resolve(options.path));
-    if (parsed.diagnostics.length > 0 || !parsed.state) {
+    if (parsed.diagnostics.length > 0) {
       for (const diagnostic of parsed.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
     if (options.lock) releaseLock = await acquireStateLocationLock(location, options.lockTimeoutMs, 'state push');
     const current = await readStateLocation(location);
-    if (current.diagnostics.length > 0 || !current.state) {
+    if (current.diagnostics.length > 0) {
       for (const diagnostic of current.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
       return 1;
     }
-    if (!options.force && current.state.lineage && current.state.lineage !== parsed.state.lineage) {
-      throw new Error(`Cannot push state with lineage ${JSON.stringify(parsed.state.lineage)} over remote state with lineage ${JSON.stringify(current.state.lineage)}. Use -force to overwrite it.`);
+    const currentState = current.state!;
+    if (!options.force && currentState.lineage && currentState.lineage !== parsed.state!.lineage) {
+      throw new Error(`Cannot push state with lineage ${JSON.stringify(parsed.state!.lineage)} over remote state with lineage ${JSON.stringify(currentState.lineage)}. Use -force to overwrite it.`);
     }
-    if (!options.force && current.state.serial > parsed.state.serial) {
-      throw new Error(`Cannot push state serial ${parsed.state.serial} because the destination state has a higher serial (${current.state.serial}). Use -force to overwrite it.`);
+    if (!options.force && currentState.serial > parsed.state!.serial) {
+      throw new Error(`Cannot push state serial ${parsed.state!.serial} because the destination state has a higher serial (${currentState.serial}). Use -force to overwrite it.`);
     }
     await backupStateLocation(location, current.source, options.backupFilename, rootDirectory);
     await writeStateLocation(location, source, options.backupFilename, options.force);

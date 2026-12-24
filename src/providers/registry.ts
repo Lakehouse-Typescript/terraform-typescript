@@ -21,8 +21,8 @@ interface ProviderDownload {
   readonly filename: string;
   readonly downloadUrl: string;
   readonly shasum: string;
-  readonly shasumsUrl?: string;
-  readonly signatureUrl?: string;
+  readonly shasumsUrl: string;
+  readonly signatureUrl: string;
   readonly signingKeys: readonly string[];
 }
 
@@ -171,7 +171,7 @@ export async function mirrorProviderRequirements(
         }
         const checksums = await readAndVerifyChecksums(metadata, cliConfiguration!);
         const manifestHash = checksums.get(metadata.filename);
-        if (metadata.shasumsUrl && (!manifestHash || manifestHash !== archiveHash)) {
+        if (manifestHash !== archiveHash) {
           throw new Error(`Provider checksum manifest did not contain the expected archive for ${source} ${selected.version}.`);
         }
         await rm(destination, { force: true });
@@ -718,7 +718,7 @@ async function discoverProviderRegistry(host: string, cliConfiguration: Terrafor
   return baseUrl;
 }
 
-function parseRegistryVersion(value: unknown): RegistryVersion | undefined {
+export function parseRegistryVersion(value: unknown): RegistryVersion | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   if (typeof item.version !== 'string' || !parseVersion(item.version)) return undefined;
@@ -735,7 +735,7 @@ function parseRegistryVersion(value: unknown): RegistryVersion | undefined {
   return { version: item.version, protocols, ...(platforms ? { platforms } : {}) };
 }
 
-function selectAvailableProviderVersion(
+export function selectAvailableProviderVersion(
   versions: readonly AvailableProviderVersion[],
   constraintText: string | undefined,
   lockedVersion: string | undefined,
@@ -768,7 +768,7 @@ function selectAvailableProviderVersion(
   return selected;
 }
 
-function selectMirrorProviderVersion<T extends AvailableProviderVersion>(
+export function selectMirrorProviderVersion<T extends AvailableProviderVersion>(
   versions: readonly T[],
   constraintText: string | undefined,
   lockedVersion: string | undefined,
@@ -935,7 +935,7 @@ async function installProviderPackage(
 
     const checksums = await readAndVerifyChecksums(metadata, options.cliConfiguration);
     const manifestHash = checksums.get(metadata.filename);
-    if (metadata.shasumsUrl && (!manifestHash || manifestHash !== archiveHash)) {
+    if (manifestHash !== archiveHash) {
       throw new Error(`Provider checksum manifest did not contain the expected archive for ${options.source} ${selected.version}.`);
     }
     await extractArchive(options.archiveFilename, options.stagedPlatform, { format: 'zip' });
@@ -999,17 +999,19 @@ function parseProviderDownload(value: unknown, source: string, version: string):
   if (typeof item.shasums_url !== 'string' || typeof item.shasums_signature_url !== 'string') {
     throw new Error(`Provider registry must supply a signed checksum manifest for ${source} ${version}.`);
   }
+  const shasumsUrl = item.shasums_url;
+  const signatureUrl = item.shasums_signature_url;
   return {
     filename,
     downloadUrl: httpsUrl(item.download_url as string).href,
     shasum,
-    ...(typeof item.shasums_url === 'string' ? { shasumsUrl: httpsUrl(item.shasums_url).href } : {}),
-    ...(typeof item.shasums_signature_url === 'string' ? { signatureUrl: httpsUrl(item.shasums_signature_url).href } : {}),
+    shasumsUrl: httpsUrl(shasumsUrl).href,
+    signatureUrl: httpsUrl(signatureUrl).href,
     signingKeys,
   };
 }
 
-function extractSigningKeys(value: unknown): string[] {
+export function extractSigningKeys(value: unknown): string[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [];
   const publicKeys = (value as Record<string, unknown>).gpg_public_keys;
   if (!Array.isArray(publicKeys)) return [];
@@ -1024,7 +1026,6 @@ async function readAndVerifyChecksums(
   metadata: ProviderDownload,
   cliConfiguration: TerraformCliConfiguration,
 ): Promise<Map<string, string>> {
-  if (!metadata.shasumsUrl) return new Map([[metadata.filename, metadata.shasum.toLowerCase()]]);
   const authorization = await authorizationForUrl(metadata.shasumsUrl, cliConfiguration);
   const response = await fetchResponse(metadata.shasumsUrl, {
     ...(authorization ? { authorization } : {}),
@@ -1036,7 +1037,7 @@ async function readAndVerifyChecksums(
     if (match?.[1] && match[2]) checksums.set(posix.basename(match[2]), match[1].toLowerCase());
   }
   if (!checksums.size) throw new Error('Provider checksum manifest contains no SHA-256 entries.');
-  if (metadata.signatureUrl) await verifyChecksumSignature(contents, metadata.signatureUrl, metadata.signingKeys, cliConfiguration);
+  await verifyChecksumSignature(contents, metadata.signatureUrl, metadata.signingKeys, cliConfiguration);
   return checksums;
 }
 
@@ -1106,7 +1107,7 @@ async function authorizationForUrl(url: string, cliConfiguration: TerraformCliCo
   return token ? `Bearer ${token}` : undefined;
 }
 
-async function fetchResponse(url: string, init: RequestInit & { readonly authorization?: string } = {}): Promise<Response> {
+export async function fetchResponse(url: string, init: RequestInit & { readonly authorization?: string } = {}): Promise<Response> {
   let current = httpsUrl(url);
   const initialOrigin = current.origin;
   let authorizationAllowed = true;
@@ -1154,7 +1155,7 @@ function displayUrl(value: string | URL): string {
   return url.href;
 }
 
-async function findProviderExecutable(directory: string, providerType: string, targetOs = providerOs()): Promise<string | undefined> {
+export async function findProviderExecutable(directory: string, providerType: string, targetOs = providerOs()): Promise<string | undefined> {
   const entries = await readdir(directory, { withFileTypes: true });
   const prefix = `terraform-provider-${providerType}`;
   for (const entry of entries) {
@@ -1169,7 +1170,7 @@ async function findProviderExecutable(directory: string, providerType: string, t
   return undefined;
 }
 
-async function providerCachePackageDirectory(
+export async function providerCachePackageDirectory(
   cacheDirectory: string,
   source: string,
   version: string,
@@ -1187,7 +1188,7 @@ async function providerCachePackageDirectory(
   return await findProviderExecutable(packageDirectory, type, target.os) ? packageDirectory : undefined;
 }
 
-async function installStagedPlatform(stagedPlatform: string, providerRoot: string, version: string, platformDirectory: string): Promise<void> {
+export async function installStagedPlatform(stagedPlatform: string, providerRoot: string, version: string, platformDirectory: string): Promise<void> {
   const versionDirectory = join(providerRoot, version);
   const target = join(versionDirectory, platformDirectory);
   await mkdir(versionDirectory, { recursive: true });
@@ -1214,7 +1215,7 @@ async function installStagedPlatform(stagedPlatform: string, providerRoot: strin
   }
 }
 
-async function writeProviderLockFile(directory: string, selections: ReadonlyMap<string, LockedProviderSelection>): Promise<void> {
+export async function writeProviderLockFile(directory: string, selections: ReadonlyMap<string, LockedProviderSelection>): Promise<void> {
   const filename = join(directory, '.terraform.lock.hcl');
   const temporary = filename + '.tmp-' + process.pid + '-' + Date.now();
   await writeFile(temporary, renderProviderLockFile(selections), { encoding: 'utf8', flag: 'wx' });
@@ -1291,7 +1292,7 @@ function parseVersion(value: string): VersionParts | undefined {
   };
 }
 
-function compareVersions(left: string, right: string): number {
+export function compareVersions(left: string, right: string): number {
   const leftParsed = parseVersion(left);
   const rightParsed = parseVersion(right);
   if (!leftParsed || !rightParsed) return left.localeCompare(right);
@@ -1318,15 +1319,13 @@ function compareVersionParts(left: VersionParts, right: VersionParts): number {
   return 0;
 }
 
-function providerOs(): string {
-  const value = platform();
+export function providerOs(value = platform()): string {
   if (value === 'win32') return 'windows';
   if (value === 'darwin') return 'darwin';
   return value;
 }
 
-function providerArch(): string {
-  const value = arch();
+export function providerArch(value = arch()): string {
   if (value === 'x64') return 'amd64';
   if (value === 'ia32') return '386';
   return value;

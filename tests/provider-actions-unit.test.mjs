@@ -3,7 +3,7 @@ import test from 'node:test';
 import { parseHcl } from '../dist/hcl/parser.js';
 import { planProviderActions } from '../dist/operations/provider-actions.js';
 import { decodeDynamicValue } from '../dist/providers/dynamic-value.js';
-import { objectValue, stringType, stringValue, unknownValue, withEphemeral } from '../dist/runtime/value.js';
+import { listValue, objectValue, stringType, stringValue, unknownValue, withEphemeral } from '../dist/runtime/value.js';
 
 const source = 'registry.terraform.io/example/test';
 const schema = {
@@ -330,6 +330,12 @@ test('rejects direct actions whose nested list configuration remains unknown', a
   await assert.rejects(planProviderActions(context(blocks, {
     invokeAction: 'action.test_record.run',
     scope: { values: unknownValue(listType) },
+    providerFor: async () => provider({ schema: new Map([['test_record', listSchema]]) }),
+  })), /contains unknown values/);
+
+  await assert.rejects(planProviderActions(context(blocks, {
+    invokeAction: 'action.test_record.run',
+    scope: { values: listValue([unknownValue(stringType)]) },
     providerFor: async () => provider({ schema: new Map([['test_record', listSchema]]) }),
   })), /contains unknown values/);
 });
