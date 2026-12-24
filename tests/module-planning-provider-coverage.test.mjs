@@ -156,6 +156,40 @@ output "name" { value = var.name }
   assert.equal(plan.provider_module_outputs?.length, 1);
 });
 
+test('applies outputs from counted and keyed child module instances', async (t) => {
+  const cases = [
+    {
+      call: 'count = 2\n  name = "counted"',
+      output: 'module.child[0].name',
+      expected: 'counted',
+      moduleAddresses: ['module.child[0]', 'module.child[1]'],
+    },
+    {
+      call: 'for_each = { east = "one", west = "two" }\n  name = each.value',
+      output: 'module.child["east"].name',
+      expected: 'one',
+      moduleAddresses: ['module.child["east"]', 'module.child["west"]'],
+    },
+  ];
+
+  for (const scenario of cases) {
+    const project = await fixture(t, `module "child" {
+  source = "./child"
+  ${scenario.call.replaceAll('\n', '\n  ')}
+}
+output "selected" { value = ${scenario.output} }
+`, `variable "name" { type = string }
+resource "terraform_data" "item" { input = var.name }
+output "name" { value = terraform_data.item.output }
+`);
+    const plan = await buildProviderModuleExecutionPlan(project.options);
+    const applied = JSON.parse(await applyProviderExecutionPlan(plan, project.state, async () => {}));
+    assert.equal(applied.outputs.selected.value, scenario.expected);
+    assert.deepEqual([...new Set(applied.resources.map((resource) => resource.module))].filter(Boolean).sort(),
+      [...scenario.moduleAddresses].sort());
+  }
+});
+
 test('propagates parent resource dependencies into child resource operations', async (t) => {
   const project = await fixture(t, `resource "terraform_data" "parent" { input = "parent" }
 module "child" {

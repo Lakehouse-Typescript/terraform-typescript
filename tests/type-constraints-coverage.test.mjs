@@ -303,6 +303,8 @@ test('resolves null collections and compares structurally compatible candidates'
   );
   assert.equal(nullableMap.state, 'null');
   assert.equal(nullableMap.type.kind, 'map');
+  assert.equal(convertValueToType(nullableList, { kind: 'list', elementType: dynamicType }).state, 'null');
+  assert.equal(convertValueToType(nullableMap, { kind: 'map', elementType: dynamicType }).state, 'null');
 
   const preferredTuple = unifyTypesWithDynamic([
     dynamicType,
@@ -340,4 +342,91 @@ test('resolves nested concrete constraints from mapped and unknown object values
     kind: 'object', attributes: new Map([['other', numberType]]),
   }), objectConstraint);
   assert.equal(unknownWithoutName.type.attributes.get('name'), dynamicType);
+});
+
+test('resolves concrete nested collections, optional object fallbacks, and mixed preferences', () => {
+  const nestedMap = convertValueToType(mapValue(new Map([['item', object({
+    name: stringValue('item'), values: listValue([stringValue('ready')]),
+  })]])), {
+    kind: 'map',
+    elementType: { kind: 'object', attributes: new Map([
+      ['name', stringType], ['values', { kind: 'list', elementType: dynamicType }],
+    ]) },
+  });
+  assert.equal(nestedMap.type.elementType.attributes.get('values').elementType, stringType);
+  assert.equal(convertValueToType(nullValue({ kind: 'list', elementType: stringType }), {
+    kind: 'list', elementType: dynamicType,
+  }).type.elementType, dynamicType);
+  assert.equal(convertValueToType(nullValue({ kind: 'map', elementType: stringType }), {
+    kind: 'map', elementType: dynamicType,
+  }).type.elementType, dynamicType);
+
+  const nestedDynamic = convertValueToType(listValue([object({
+    name: stringValue('item'), values: listValue([stringValue('ready')]),
+  })]), {
+    kind: 'list',
+    elementType: { kind: 'object', attributes: new Map([
+      ['name', stringType], ['values', { kind: 'list', elementType: dynamicType }],
+    ]) },
+  });
+  assert.equal(nestedDynamic.type.elementType.attributes.get('values').elementType, stringType);
+
+  const concrete = convertValueToType(listValue([listValue([stringValue('ready')])]), {
+    kind: 'list', elementType: { kind: 'list', elementType: stringType },
+  });
+  assert.equal(concrete.type.elementType.elementType, stringType);
+
+  const optional = {
+    kind: 'object',
+    attributes: new Map([['name', stringType], ['count', numberType], ['note', stringType]]),
+    optionalAttributes: new Set(['count', 'note']),
+    optionalDefaults: new Map([['count', numberValue(5n)]]),
+  };
+  const converted = convertValueToType(object({ name: stringValue('item'), count: nullValue(numberType) }), optional);
+  assert.equal(converted.value.get('count').value.numerator, 5n);
+  assert.equal(converted.value.get('note').state, 'null');
+  assert.equal(convertValueToType(object({ name: stringValue('item'), count: numberValue(3n) }), optional)
+    .value.get('count').value.numerator, 3n);
+  const noDefault = convertValueToType(object({ name: stringValue('item') }), {
+    kind: 'object',
+    attributes: new Map([['name', dynamicType], ['note', dynamicType]]),
+    optionalAttributes: new Set(['note']),
+    optionalDefaults: new Map(),
+  });
+  assert.equal(noDefault.value.get('note').state, 'null');
+  assert.equal(convertValueToType(noDefault, {
+    kind: 'object',
+    attributes: new Map([['name', dynamicType], ['note', dynamicType]]),
+    optionalAttributes: new Set(['note']),
+    optionalDefaults: new Map(),
+  }).value.get('note').state, 'null');
+
+  const left = { kind: 'object', attributes: new Map([['first', stringType], ['second', numberType]]) };
+  const right = { kind: 'object', attributes: new Map([['first', numberType], ['second', stringType]]) };
+  assert.equal(unifyTypesWithDynamic([dynamicType, left, right, { kind: 'map', elementType: stringType }]).kind, 'map');
+  const source = { kind: 'object', attributes: new Map([['name', stringType]]) };
+  const optionalTarget = {
+    kind: 'object',
+    attributes: new Map([['name', stringType], ['note', stringType]]),
+    optionalAttributes: new Set(['note']),
+  };
+  assert.equal(unifyTypesWithDynamic([dynamicType, source, optionalTarget, { kind: 'map', elementType: stringType }]).kind, 'map');
+  assert.equal(unifyTypesWithDynamic([dynamicType, source, { kind: 'list', elementType: stringType }]), dynamicType);
+  assert.equal(unifyTypesWithDynamic([dynamicType,
+    { kind: 'map', elementType: stringType },
+    { kind: 'object', attributes: new Map([['value', dynamicType]]) },
+  ]).kind, 'map');
+
+  const astConstraint = parseTypeConstraint({
+    kind: 'call',
+    name: 'object',
+    arguments: [{ expression: {
+      kind: 'object',
+      items: [{
+        key: { kind: 'variable', name: 'value' },
+        value: { kind: 'variable', name: 'string' },
+      }],
+    } }],
+  });
+  assert.equal(astConstraint.attributes.has('value'), true);
 });

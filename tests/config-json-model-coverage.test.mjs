@@ -110,6 +110,24 @@ test('decodes schema-defined JSON blocks and dynamic nested content', () => {
   const dynamicBlock = decodeProviderJsonBlocks(dynamic.body.items[0], schema);
   assert.equal(dynamicBlock.body.items[0].type, 'dynamic');
 
+  const missingDynamic = decodeJsonConfiguration(jsonValue(`{
+    "resource": {"example_item": {"item": {"dynamic": {"unknown": {
+      "for_each": "[]", "content": {"name": "west"}
+    }}}}}
+  }`), 'missing-dynamic-schema.tf.json').body.items[0];
+  const dynamicItem = missingDynamic.body.items.find((item) => item.kind === 'block' && item.type === 'dynamic');
+  assert.ok(dynamicItem);
+  dynamicItem.labels = [];
+  const unrecognizedBlock = {
+    ...dynamicItem,
+    type: 'unrecognized',
+    body: { ...dynamicItem.body, items: [] },
+  };
+  assert.doesNotThrow(() => decodeProviderJsonBlocks({
+    ...missingDynamic,
+    body: { ...missingDynamic.body, items: [dynamicItem, unrecognizedBlock] },
+  }, schema));
+
   const invalid = decodeJsonConfiguration(jsonValue(`{
     "resource": {"example_item": {"item": {"settings": "west"}}}
   }`), 'invalid-schema.tf.json');
@@ -118,4 +136,91 @@ test('decodes schema-defined JSON blocks and dynamic nested content', () => {
     nestedBlocks: new Map([['settings', { ...schema.nestedBlocks.get('settings'), mode: 'map' }]]),
   };
   assert.throws(() => decodeProviderJsonBlocks(invalid.body.items[0], mapSchema), /label map for nested/);
+});
+
+test('decodes JSON comments and owner-specific expression fields', () => {
+  const configuration = decodeJsonConfiguration(jsonValue(`{
+    "//": "root comment",
+    "terraform": {"required_version": ">= 1.0"},
+    "provider": {
+      "//": "provider comment",
+      "example": {"//": "provider body", "alias": "west", "version": "1.0"},
+      "example_array": [{"alias": "east"}]
+    },
+    "variable": {"enabled": {"default": true, "type": "bool", "description": null}},
+    "module": {"child": {"source": "./child", "version": "1.0", "depends_on": ["terraform_data.ready"]}},
+    "resource": {
+      "//": "resource labels",
+      "terraform_data": {
+        "//": "resource names",
+        "item": {
+          "//": "resource body",
+          "provider": "terraform",
+          "depends_on": ["terraform_data.ready"],
+          "lifecycle": {
+            "ignore_changes": "all",
+            "replace_triggered_by": ["terraform_data.ready"],
+            "action_trigger": {"events": ["create"], "actions": ["action.example.run"], "on_failure": "continue"}
+          },
+          "provisioner": {"//": "provisioner labels", "local-exec": {"command": "true"}}
+        }
+      }
+    },
+    "output": {"result": {"value": "value", "description": "result", "depends_on": ["terraform_data.item"]}}
+  }`), 'comments.tf.json');
+  assert.deepEqual(configuration.diagnostics, []);
+
+  const testFile = decodeJsonTestFile(jsonValue(`{
+    "run": {"basic": {
+      "command": "plan",
+      "override_during": "plan",
+      "expect_failures": ["var.missing"],
+      "plan_options": {"mode": "normal", "replace": ["terraform_data.item"], "target": ["terraform_data.item"]},
+      "override_resource": {"target": "terraform_data.item"},
+      "override_data": {"target": "data.example_lookup.item"},
+      "override_module": {"target": "module.child"},
+      "assert": {"condition": "var.enabled", "error_message": "disabled"}
+    }},
+    "mock_provider": {"example": {
+      "alias": "west",
+      "source": "example/example",
+      "mock_resource": {"example_item": {"item": {"defaults": {"name": "value"}}}},
+      "mock_data": {"example_lookup": {"item": {"defaults": {"name": "value"}}}}
+    }}
+  }`), 'expressions.tftest.json');
+  assert.deepEqual(testFile.diagnostics, []);
+
+  const mockFile = decodeJsonMockFile(jsonValue(`{
+    "mock_resource": {"example_item": {"item": {"defaults": {"name": "value"}}}},
+    "mock_data": {"example_lookup": {"item": {"defaults": {"name": "value"}}}},
+    "override_resource": {"example_item": {"item": {"target": "example_item.item"}}}
+  }`), 'mock.tfmock.json');
+  assert.deepEqual(mockFile.diagnostics, []);
+
+  const queryFile = decodeJsonQueryFile(jsonValue(`{
+    "provider": {"example": {"source": "example/example"}},
+    "list": {"items": {"example": {"provider": "example", "config": {}, "dynamic": {"settings": {
+      "for_each": "var.settings", "iterator": "entry", "content": {"name": "value"}
+    }}}}}
+  }`), 'query.tfquery.json');
+  assert.deepEqual(queryFile.diagnostics, []);
+
+  const stackFile = decodeJsonStackConfiguration(jsonValue(`{
+    "component": {"main": {"source": "./component", "version": "1.0"}},
+    "stack": {"main": {"source": "./stack", "version": "1.0"}},
+    "provider": {"example": {"west": {"config": {"region": "west"}}}}
+  }`), 'stack.tf.json');
+  assert.deepEqual(stackFile.diagnostics, []);
+
+  const missingRanges = jsonValue(`{
+    "resource": {"terraform_data": {"item": {
+      "provisioner": {"local-exec": {"command": "true"}}
+    }}}
+  }`);
+  const resourceMap = missingRanges.properties.find((property) => property.key === 'resource').value;
+  resourceMap.properties[0].range = undefined;
+  resourceMap.properties[0].value.properties[0].range = undefined;
+  const resourceBody = resourceMap.properties[0].value.properties[0].value;
+  resourceBody.properties[0].value.properties[0].range = undefined;
+  assert.deepEqual(decodeJsonConfiguration(missingRanges, 'missing-ranges.tf.json').diagnostics, []);
 });

@@ -58,3 +58,30 @@ output "leak" {
     'Invalid reference to check data',
   ]) assert(summaries.includes(expected), `${expected}\n${summaries.join('\n')}`);
 });
+
+test('validates declared objects through literal indexes and nested assert blocks', () => {
+  const parsed = parseHcl(`top_level = true
+variable "ok" {}
+module "child" { source = "./child" }
+resource "example_item" "item" {}
+ephemeral "example_token" "lease" {}
+locals { ready = true }
+check "valid" {
+  data "local_file" "status" { filename = "status.txt" }
+  assert {
+    condition = var["ok"] && module["child"].ready && resource["example_item"]["item"].id != "" && data["local_file"]["status"].content != "" && ephemeral["example_token"]["lease"].result != "" && local["ready"] && path.module != "" && terraform.workspace != ""
+    error_message = "not ready"
+  }
+}
+check "nested" {
+  assert {
+    condition = var.ok
+    error_message = "not ready"
+    metadata {}
+  }
+}
+`);
+  assert.deepEqual(parsed.diagnostics, []);
+  const diagnostics = validateCheckDeclarations(parsed.body.items);
+  assert.deepEqual(diagnostics.map((diagnostic) => diagnostic.summary), ['Invalid assert block']);
+});

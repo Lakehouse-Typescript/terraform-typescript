@@ -836,11 +836,11 @@ function findResourceInstance(state: StateFileV4, address: string, deposedKey?: 
 
 function parseResourceAddress(address: string, stateIndex: JsonValue | undefined): ResourceAddressParts {
   const segments = addressSegments(address);
-  const last = segments.at(-1) ?? '';
+  const last = segments.at(-1)!;
   const indexStart = last.lastIndexOf('[');
   const indexSource = indexStart >= 0 && last.endsWith(']') ? last.slice(indexStart + 1, -1) : undefined;
   const name = indexSource === undefined ? last : last.slice(0, indexStart);
-  const resourceType = segments.at(-2) ?? '';
+  const resourceType = segments.at(-2)!;
   const mode = segments.at(-3) === 'data' ? 'data' : 'managed';
   const resourceStart = segments.length - (mode === 'data' ? 3 : 2);
   const moduleSegments = segments.slice(0, resourceStart);

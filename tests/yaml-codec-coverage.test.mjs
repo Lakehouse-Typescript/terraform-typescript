@@ -89,6 +89,8 @@ test('covers YAML document, tag, numeric, boolean, and mapping-key boundaries', 
   assert.equal(decodeTerraformYaml('---\n').state, 'null');
   assert.throws(() => decodeTerraformYaml('# comment-only document\n'), /expecting value/);
   assert.throws(() => decodeTerraformYaml(''), /expecting value/);
+  assert.throws(() => decodeTerraformYaml('---\none\n---\ntwo'), /only a single document/u);
+  assert.equal(decodeTerraformYaml('value\n...\n').value, 'value');
   assert.throws(() => decodeTerraformYaml('items: [one'), /unexpected end|flow sequence|expected/i);
   assert.throws(() => decodeTerraformYaml('!!map [one]'), /can.t interpret sequence/);
   assert.throws(() => decodeTerraformYaml('!!seq {one: two}'), /can.t interpret mapping/);
@@ -100,6 +102,16 @@ test('covers YAML document, tag, numeric, boolean, and mapping-key boundaries', 
   assert.equal(toJsonText(scalars), '{"true":true,"false":false,"integer":18446744073709551615,"negative":-9223372036854775808}');
   assert.equal(decodeTerraformYaml('.inf').value.numerator, 1n);
   assert.equal(decodeTerraformYaml('!!float +.Inf').value.numerator, 1n);
+  assert.equal(toJsonText(decodeTerraformYaml('!!str 12')), '"12"');
+  assert.equal(toJsonText(decodeTerraformYaml('!!binary SGk=')), '"SGk="');
+  assert.equal(decodeTerraformYaml('!!null null').state, 'null');
+  assert.equal(decodeTerraformYaml('!!null explicit-null').state, 'null');
+  assert.equal(decodeTerraformYaml("'true'").value, 'true');
+  assert.equal(decodeTerraformYaml('"12"').value, '12');
+  assert.equal(decodeTerraformYaml('-.Inf').value.numerator, -1n);
+  assert.equal(toJsonText(decodeTerraformYaml('2024-01-02 03:04:05')), '"2024-01-02T03:04:05Z"');
+  assert.equal(decodeTerraformYaml('|-').value, '');
+  assert.equal(decodeTerraformYaml('2024-01-02T03:04:05').type.kind, 'string');
   assert.throws(() => decodeTerraformYaml('!!int 0x10000000000000000'), /cannot parse/);
   assert.throws(() => decodeTerraformYaml('!!int invalid'), /cannot parse/);
 });
@@ -119,4 +131,23 @@ test('keeps timestamps with out-of-range time components as strings', () => {
   ]) {
     assert.equal(decodeTerraformYaml(value).type.kind, 'string');
   }
+});
+
+test('covers explicit YAML tags, empty collections, and omitted mapping values', () => {
+  assert.equal(decodeTerraformYaml('!!bool yes').value, true);
+  assert.equal(decodeTerraformYaml('!!bool off').value, false);
+  assert.equal(decodeTerraformYaml('|-\ntext').value, 'text');
+  assert.equal(decodeTerraformYaml('|\n').value, '');
+  assert.equal(toJsonText(decodeTerraformYaml('? key\n:\n')), '{"key":null}');
+  assert.throws(() => decodeTerraformYaml('value: {<<: }'), /cannot merge unknown value/u);
+  assert.throws(() => decodeTerraformYaml('value: {<<: null}'), /cannot merge unknown value/u);
+  assert.throws(() => decodeTerraformYaml('!custom value'), /unsupported tag/u);
+  assert.throws(() => decodeTerraformYaml('!!bool maybe'), /cannot parse/u);
+  assert.throws(() => decodeTerraformYaml('!!float not-a-number'), /cannot parse/u);
+  assert.throws(() => decodeTerraformYaml('!!binary not-base64'), /not valid base64/u);
+  assert.equal(decodeTerraformYaml('folded: >-\n  first\n  second\n').value.get('folded').value, 'first second');
+
+  assert.equal(encodeTerraformYaml(listValue([])), '[]\n');
+  assert.equal(encodeTerraformYaml(objectValue(new Map())), '{}\n');
+  assert.equal(encodeTerraformYaml(mapValue(new Map())), '{}\n');
 });

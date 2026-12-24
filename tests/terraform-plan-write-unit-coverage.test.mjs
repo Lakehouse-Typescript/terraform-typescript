@@ -101,6 +101,11 @@ test('validates portable plan snapshot features before writing an archive', asyn
       moved_addresses: [{ from: 'terraform_data.old', to: 'terraform_data.new' }],
     },
     {
+      moved_state: plan.prior_state_snapshot,
+      moved_addresses: [{ from: 'terraform_data.old', to: 'terraform_data.new' }],
+      planning_mode: 'refresh-only',
+    },
+    {
       imported_state: plan.prior_state_snapshot,
       imported_addresses: ['terraform_data.item'],
       changes: [{ address: 'terraform_data.item', action: 'create', imported: true, import_id: 'item' }],
@@ -111,6 +116,7 @@ test('validates portable plan snapshot features before writing an archive', asyn
       changes: [{ address: 'terraform_data.item', action: 'forget' }],
     },
     { invoke_action: 'action.example.run' },
+    { terraform_data_operations: [{}] },
   ];
   for (const updates of refreshOnlyCases) {
     assert.deepEqual(await createPortableTerraformPlan({ ...plan, planning_mode: 'refresh-only', ...updates }), {

@@ -135,7 +135,7 @@ function ensureModule(address: string, root: ModuleSnapshot, modules: Map<string
 function renderModule(module: ModuleSnapshot): string {
   const resources = [...module.resources].sort((left, right) => left.localeCompare(right));
   const children = [...module.children.values()]
-    .sort((left, right) => (left.address ?? '').localeCompare(right.address ?? ''))
+    .sort((left, right) => left.address!.localeCompare(right.address!))
     .map(renderModule);
   return objectJson([
     ...(module.address ? [['address', JSON.stringify(module.address)] as const] : []),
@@ -236,7 +236,7 @@ export function renderTerraformValueJson(value: TerraformValue): string | undefi
 }
 
 export function renderTerraformUnknownValuesJson(value: TerraformValue): string {
-  return hasUnknownValue(value) ? terraformMaskJson(value, 'unknown') ?? '{}' : '{}';
+  return hasUnknownValue(value) ? terraformMaskJson(value, 'unknown')! : '{}';
 }
 
 export function renderTerraformSensitiveValuesJson(value: TerraformValue, includeCollections = false): string | undefined {
@@ -305,7 +305,7 @@ function terraformMaskJson(value: TerraformValue, mask: 'unknown' | 'sensitive',
     if (value.type.kind !== 'object') return 'true';
     return objectJson([...value.type.attributes].map(([name, type]) => [
       name,
-      terraformMaskJson({ type, state: 'unknown', sensitive: false }, 'unknown') ?? 'false',
+      terraformMaskJson({ type, state: 'unknown', sensitive: false }, 'unknown')!,
     ] as const));
   }
   if (value.state === 'null' || value.state === 'unknown') return mask === 'unknown' ? 'false' : undefined;

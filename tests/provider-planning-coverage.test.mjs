@@ -1068,6 +1068,70 @@ resource "example_item" "new" { name = "one" }
   assert.equal(state.resources[0].instances[0].attributes.id, 'id-one');
 });
 
+test('migrates valid null_resource state to terraform_data and rejects malformed attributes', { skip }, async (t) => {
+  const project = fixture(t, [
+    'moved {',
+    '  from = null_resource.old',
+    '  to = terraform_data.new',
+    '}',
+    'resource "terraform_data" "new" { input = "migrated" }',
+  ].join('\n'), identityProvider);
+  const configuration = await loadConfiguration(project.directory);
+  const movedBlock = configuration.files.flatMap((file) => file.parseResult?.body.items ?? [])
+    .find((item) => item.kind === 'block' && item.type === 'moved');
+  assert.ok(movedBlock && movedBlock.kind === 'block');
+  const providerStateMigrations = [{ from: 'null_resource.old', to: 'terraform_data.new', block: movedBlock }];
+  const makeState = (attributes, provider = 'provider["registry.terraform.io/hashicorp/null"]') => {
+    const parsed = parseStateFile(JSON.stringify({
+      version: 4,
+      terraform_version: '1.17.3',
+      serial: 1,
+      lineage: 'null-resource-migration',
+      outputs: {},
+      resources: [{
+        mode: 'managed',
+        type: 'null_resource',
+        name: 'old',
+        provider,
+        instances: [{ schema_version: 0, attributes, dependencies: [] }],
+      }],
+    }));
+    assert.deepEqual(parsed.diagnostics, []);
+    assert.ok(parsed.state);
+    return parsed.state;
+  };
+  const plan = (state) => buildProviderExecutionPlan({
+    directory: project.directory,
+    workspace: 'default',
+    stateFile: join(project.directory, 'terraform.tfstate'),
+    configuration,
+    state,
+    providerStateMigrations,
+  });
+
+  for (const triggers of [{ region: 'west' }, null]) {
+    const migration = await plan(makeState({ id: 'saved-id', triggers }));
+    const moved = JSON.parse(migration.moved_state).resources[0];
+    assert.equal(moved.type, 'terraform_data');
+    assert.equal(moved.name, 'new');
+    assert.equal(moved.instances[0].attributes.id, 'saved-id');
+    const triggerValue = moved.instances[0].attributes.triggers_replace;
+    assert.deepEqual(triggerValue?.value ?? triggerValue, triggers);
+  }
+
+  for (const attributes of [
+    { triggers: {} },
+    { id: { invalid: true }, triggers: {} },
+    { id: 'saved-id' },
+    { id: 'saved-id', triggers: 'invalid' },
+    { id: 'saved-id', triggers: { region: 1 } },
+  ]) {
+    await assert.rejects(plan(makeState(attributes)), /null_resource state has invalid attributes/u);
+  }
+  await assert.rejects(plan(makeState({ id: 'saved-id', triggers: {} },
+    'provider["registry.terraform.io/example/example"]')), /Only the official hashicorp\/null provider/u);
+});
+
 test('plans configured same-type provider state migrations', { skip }, async (t) => {
   const project = fixture(t, 'resource "example_item" "old" { name = "one" }\n', identityProvider);
   project.run(['apply', '-auto-approve']);

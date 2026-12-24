@@ -739,6 +739,84 @@ test('persists passing and failing native condition outcomes', { skip }, async (
   });
 });
 
+test('applies saved state-only updates and empty native condition results', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t);
+    const createdSource = await applyProviderExecutionPlan(project.plan, project.initialState, async () => {});
+    const created = parseStateFile(createdSource).state;
+    assert.ok(created);
+
+    const stateOnlyPlan = {
+      ...project.plan,
+      provider_operations: [],
+      provider_data_operations: [],
+      provider_data_removals: [],
+      provider_ephemeral_operations: [],
+      condition_operations: [],
+      terraform_data_operations: [],
+      action_invocations: [],
+      provider_outputs: undefined,
+      provider_module_inputs: [],
+      provider_module_outputs: [],
+      provider_module_groups: [],
+      removed_provisioners: [],
+      lifecycle_state_updates: [{ address: 'example_item.item', create_before_destroy: true }],
+      dependency_state_updates: [{ address: 'example_item.item', dependencies: ['terraform_data.seed'] }],
+      native_condition_results: [],
+    };
+    const writes = [];
+    const result = await applyProviderExecutionPlan(stateOnlyPlan, created, async (value) => writes.push(value));
+    const updated = JSON.parse(result).resources[0].instances[0];
+    assert.equal(updated.create_before_destroy, true);
+    assert.deepEqual(updated.dependencies, ['terraform_data.seed']);
+    assert.equal(writes.length, 2);
+    assert.equal(JSON.parse(writes.at(-1)).check_results, undefined);
+
+    const stateDocument = JSON.parse(createdSource);
+    stateDocument.check_results = [{
+      object_kind: 'resource',
+      config_addr: 'example_item.item',
+      status: 'pass',
+      objects: [{ object_addr: 'example_item.item', status: 'pass' }],
+    }];
+    const stateWithOldConditions = parseStateFile(JSON.stringify(stateDocument)).state;
+    assert.ok(stateWithOldConditions);
+    const conditionWrites = [];
+    const cleared = await applyProviderExecutionPlan(stateOnlyPlan, stateWithOldConditions,
+      async (value) => conditionWrites.push(value));
+    assert.equal(JSON.parse(cleared).check_results, undefined);
+    assert.equal(conditionWrites.length, 3);
+  });
+});
+
+test('applies threshold-sized independent terraform_data creates in one batch', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const resources = Array.from({ length: 32 }, (_, index) =>
+      `resource "terraform_data" "item_${index}" { input = ${JSON.stringify(`value-${index}`)} }`).join('\n');
+    const project = await createPlan(t, resources);
+    assert.equal(project.plan.terraform_data_operations?.length, 32);
+    const writes = [];
+    const result = await applyProviderExecutionPlan(project.plan, project.initialState, async (value) => writes.push(value));
+    assert.equal(JSON.parse(result).resources.length, 32);
+    assert.equal(writes.length, 1);
+  });
+});
+
+test('applies a direct provider action invocation', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const source = ['action "example_record" "run" {', '  config { message = "direct invocation" }', '}'].join('\n');
+    const project = await createPlan(t, source, actionProvider, { invokeAction: 'action.example_record.run' });
+    assert.equal(project.plan.action_invocations?.length, 1);
+    const events = [];
+    const result = await applyProviderExecutionPlan({
+      ...project.plan,
+      invoke_action: 'action.example_record.run',
+    }, project.initialState, async () => {}, undefined, undefined, (event) => events.push(event));
+    assert.deepEqual(events.map((event) => event.phase), ['start', 'progress', 'complete']);
+    assert.equal(JSON.parse(result).resources?.length ?? 0, 0);
+  });
+});
+
 test('validates migrated state and planned outputs before saving them', { skip }, async (t) => {
   await withEnvironment(fixtureEnvironment, async () => {
     const project = await createPlan(t, `resource "example_item" "item" { name = "one" }

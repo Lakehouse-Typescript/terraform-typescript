@@ -129,10 +129,7 @@ function formatSource(source: string, tokens: readonly Token[], filename: string
       continue;
     }
     if (token.kind === 'heredoc') {
-      const ending = token.text.endsWith('\r\n') ? '\r\n' : token.text.endsWith('\n') ? '\n' : '';
-      const text = ending ? token.text.slice(0, -ending.length) : token.text;
-      current.push({ token, text, spaces: 0 });
-      if (ending) finish(ending);
+      current.push({ token, text: token.text, spaces: 0 });
     } else current.push({ token, text: rewrite?.kind === 'text' ? rewrite.value : token.text, spaces: 0 });
   }
   if (current.length || lastEnd < source.length) finish('');
@@ -308,7 +305,7 @@ function formatTemplate(source: string, quoted: boolean, indent: number, filenam
       result += source.slice(index, index + 2) + (before ? '~' : '') + formatted + (after ? '~' : '') + '}';
       index = end + 1;
     } else {
-      result += source[index] ?? '';
+      result += source[index]!;
       index += 1;
     }
   }

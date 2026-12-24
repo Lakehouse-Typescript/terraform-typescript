@@ -8,7 +8,8 @@ import { CustomConditionFailure, PlanningError } from './planning-error.js';
 export { PlanningError } from './planning-error.js';
 import { assertDestroyAllowed, checkConditions, conditionSensitivePaths, lifecycleConditions, outputPreconditions, type ConditionEvaluation } from './conditions.js';
 import { ConditionResults } from './condition-results.js';
-import type { ConfigurationLoadResult } from '../config/loader.js';
+import type { ConfigurationFile, ConfigurationLoadResult } from '../config/loader.js';
+import type { ParseResult } from '../hcl/parser.js';
 import { parseVariableValue, resolveVariableInput } from '../config/variables.js';
 import { actionInstanceAddress, validateActionReferences } from './action-triggers.js';
 import { staticBoolean } from '../config/validation.js';
@@ -529,14 +530,15 @@ export function buildExecutionPlanWithOutputs(
   if (options.refresh === false && options.refreshOnly) {
     throw new PlanningError('The -refresh=false and -refresh-only options cannot be used together.');
   }
-  const hclFiles = configuration.files.filter((file) => file.parseResult !== undefined);
+  const hclFiles = configuration.files.filter((file): file is ConfigurationFile & { readonly parseResult: ParseResult } =>
+    file.parseResult !== undefined);
   const conditionResults = new ConditionResults();
   const checkConditions = conditionResults.check;
-  validateActionReferences(hclFiles.flatMap((file) => file.parseResult?.body.items ?? [])
+  validateActionReferences(hclFiles.flatMap((file) => file.parseResult.body.items)
     .filter((item): item is Block => item.kind === 'block'));
 
   const variables = collectVariables(
-    hclFiles.flatMap((file) => file.parseResult?.body.items ?? []),
+    hclFiles.flatMap((file) => file.parseResult.body.items),
     options.variables ?? new Map(),
     options.destroy ?? false,
     options.cliVariableNames ?? new Set(),
@@ -546,12 +548,12 @@ export function buildExecutionPlanWithOutputs(
     options.validateVariable ?? (options.targetSelection ? (name) => options.targetSelection!.allowsVariable(options.moduleAddress, name) : undefined),
   );
   const ephemeralValuesPresent = [...variables.values()].some(containsEphemeralValue);
-  const localExpressions = collectLocals(hclFiles.flatMap((file) => file.parseResult?.body.items ?? []));
+  const localExpressions = collectLocals(hclFiles.flatMap((file) => file.parseResult.body.items));
   const resourceBlocks: ResourceConfiguration[] = [];
   const outputBlocks: Block[] = [];
 
   for (const file of hclFiles) {
-    for (const item of file.parseResult?.body.items ?? []) {
+    for (const item of file.parseResult.body.items) {
       if (item.kind === 'attribute') continue;
       switch (item.type) {
         case 'resource': {
@@ -903,13 +905,13 @@ export function buildExecutionPlanWithOutputs(
       ...(ephemeralValuesPresent ? { ephemeral_values_present: true } : {}),
       ...(options.moduleAddress === undefined
         ? planVariableMetadata(
-          hclFiles.flatMap((file) => file.parseResult?.body.items ?? []),
+          hclFiles.flatMap((file) => file.parseResult.body.items),
           variables,
           options.variables ?? new Map(),
         )
         : {}),
       ephemeral_values_scrubbed: true,
-      ...(options.moduleAddress === undefined ? { root_local_blocks: hclFiles.flatMap((file) => file.parseResult?.body.items ?? [])
+      ...(options.moduleAddress === undefined ? { root_local_blocks: hclFiles.flatMap((file) => file.parseResult.body.items)
         .filter((item): item is Block => item.kind === 'block' && item.type === 'locals') } : {}),
       ...(executionScope ? { execution_scope: encodeSafeScope(executionScope) } : {}),
       ...(terraformDataOperations.length > 0 ? { terraform_data_operations: terraformDataOperations } : {}),
@@ -920,7 +922,7 @@ export function buildExecutionPlanWithOutputs(
         blocks: options.destroy ? [] : selectedOutputs,
         scope: encodeSafeScope(makeScope(variables, outputLocals, scopeResources, workspace, directory, moduleValues, options)),
         ...conditionScopeMetadata(makeScope(variables, outputLocals, scopeResources, workspace, directory, moduleValues, options)),
-        local_blocks: hclFiles.flatMap((file) => file.parseResult?.body.items ?? [])
+        local_blocks: hclFiles.flatMap((file) => file.parseResult.body.items)
           .filter((item): item is Block => item.kind === 'block' && item.type === 'locals'),
       },
     },

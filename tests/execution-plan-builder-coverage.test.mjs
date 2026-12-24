@@ -121,3 +121,18 @@ test('reads typed output snapshots and skips output values without an object pay
   assert.equal(outputs.get('secret').value.value, 'hidden');
   assert.equal(outputs.get('secret').sensitive, true);
 });
+
+test('ignores configuration files without a parsed body during local planning', () => {
+  const projectState = state();
+  const plan = build('', projectState);
+  const withoutParsedFiles = buildExecutionPlanWithOutputs(
+    '/project',
+    'default',
+    '/project/terraform.tfstate',
+    { diagnostics: [], files: [{ filename: 'generated.tf', format: 'hcl', diagnostics: [] }] },
+    projectState,
+  );
+
+  assert.deepEqual(withoutParsedFiles.plan.changes, plan.plan.changes);
+  assert.deepEqual([...withoutParsedFiles.outputs], [...plan.outputs]);
+});

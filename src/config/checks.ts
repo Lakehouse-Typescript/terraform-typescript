@@ -27,8 +27,8 @@ export function validateCheckDeclarations(items: readonly BodyItem[]): Diagnosti
       for (const local of item.body.items) if (local.kind === 'attribute') declare('local', local.name);
     }
   }
-  const error = (summary: string, item: Pick<BodyItem, 'range'>, detail?: string): void => {
-    diagnostics.push({ severity: 'error', summary, ...(detail ? { detail } : {}), range: item.range });
+  const error = (summary: string, item: Pick<BodyItem, 'range'>): void => {
+    diagnostics.push({ severity: 'error', summary, range: item.range });
   };
   for (const check of checks) {
     const name = check.labels[0];

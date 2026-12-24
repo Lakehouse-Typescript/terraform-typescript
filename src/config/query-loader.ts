@@ -4,7 +4,7 @@ import type { Diagnostic } from '../hcl/diagnostic.js';
 import type { Block, BodyItem, TraversalExpression } from '../hcl/ast.js';
 import { parseHclJson } from '../hcl/json.js';
 import { tokenize } from '../hcl/lexer.js';
-import { parseHcl } from '../hcl/parser.js';
+import { parseHcl, type ParseResult } from '../hcl/parser.js';
 import { referencesInBody } from '../hcl/references.js';
 import type { SourceRange } from '../hcl/source.js';
 import { decodeJsonQueryFile } from './json-model.js';
@@ -24,18 +24,19 @@ export async function loadQueryConfiguration(directory: string, options: Configu
   const queryItems: BodyItem[] = [];
   for (const filename of names) {
     const source = await readFile(join(directory, filename), 'utf8');
+    let parseResult: ParseResult;
     if (filename.endsWith('.json')) {
       const parsed = parseHclJson(source, filename);
-      const parseResult = decodeJsonQueryFile(parsed.value, filename);
+      parseResult = decodeJsonQueryFile(parsed.value, filename);
       const fileDiagnostics = [...parsed.diagnostics, ...parseResult.diagnostics];
       files.push({ filename, format: 'json', source, ...(parsed.value ? { jsonDocument: parsed.value } : {}), parseResult, diagnostics: fileDiagnostics });
       diagnostics.push(...fileDiagnostics);
     } else {
-      const parseResult = parseHcl(source, filename);
+      parseResult = parseHcl(source, filename);
       files.push({ filename, format: 'hcl', source, parseResult, diagnostics: parseResult.diagnostics });
       diagnostics.push(...parseResult.diagnostics);
     }
-    const items = files.at(-1)?.parseResult?.body.items ?? [];
+    const items = parseResult.body.items;
     queryItems.push(...items);
     for (const item of items) {
       if (item.kind !== 'block' || !['list', 'provider', 'variable', 'locals'].includes(item.type)) {
@@ -44,9 +45,9 @@ export async function loadQueryConfiguration(directory: string, options: Configu
     }
   }
   const queryNames = new Set(names);
-  const allItems = [...configuration.files.flatMap((file) => file.parseResult?.body.items ?? []), ...queryItems];
+  const allItems = [...configuration.files.flatMap((file) => file.parseResult!.body.items), ...queryItems];
   diagnostics.push(...validateVariableDeclarations(allItems).filter((diagnostic) => diagnostic.range && queryNames.has(diagnostic.range.filename)));
-  diagnostics.push(...validateListTraversals(allItems, new Map(files.map((file) => [file.filename, file.source ?? '']))));
+  diagnostics.push(...validateListTraversals(allItems, new Map(files.map((file) => [file.filename, file.source!]))));
   return { directory, files, diagnostics };
 }
 
@@ -77,13 +78,12 @@ function validateListTraversals(items: readonly BodyItem[], sources: ReadonlyMap
       detail = 'The third step in the traversal for a list resource must be an attribute "state" or "identity".';
     }
     if (detail) diagnostics.push({ severity: 'error', summary: 'Invalid list resource traversal', detail,
-      range: listAddressRange(reference, sources.get(reference.range.filename), expanded) });
+      range: listAddressRange(reference, sources.get(reference.range.filename)!, expanded) });
   }
   return diagnostics;
 }
 
-function listAddressRange(reference: TraversalExpression, source: string | undefined, expanded: boolean): SourceRange {
-  if (!source) return reference.range;
+function listAddressRange(reference: TraversalExpression, source: string, expanded: boolean): SourceRange {
   const { start, end, filename } = reference.range;
   const tokens = tokenize(source.slice(start.offset, end.offset), filename).tokens;
   if (tokens[0]?.text !== 'list' || tokens[1]?.text !== '.' || tokens[3]?.text !== '.' || !tokens[4]) return reference.range;

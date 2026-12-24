@@ -242,11 +242,7 @@ function convertYamlScalar(node: import('yaml').Scalar, source: string): Terrafo
     }
   }
 
-  if (tag === yamlTags.bool) {
-    if (trueScalars.has(raw)) return booleanValue(true);
-    if (falseScalars.has(raw)) return booleanValue(false);
-    throw new Error(`cannot parse ${JSON.stringify(raw)} as ${JSON.stringify(tag)}`);
-  }
+  if (tag === yamlTags.bool) throw new Error(`cannot parse ${JSON.stringify(raw)} as ${JSON.stringify(tag)}`);
   if (tag === yamlTags.int || tag === yamlTags.float) return parseYamlNumber(raw, tag);
   if (tag === yamlTags.null) return nullValue();
   if (tag === yamlTags.timestamp) {
@@ -261,11 +257,11 @@ function normalizeYamlBlockBreakIndent(raw: string, node: import('yaml').Scalar,
   if ((node.type !== Scalar.BLOCK_LITERAL && node.type !== Scalar.BLOCK_FOLDED) || !node.range) return raw;
   const blockSource = source.slice(node.range[0], node.range[1]);
   const firstLineBreak = blockSource.match(/\r\n|\r|\n/u);
-  if (!firstLineBreak || firstLineBreak.index === undefined) return raw;
-  const content = blockSource.slice(firstLineBreak.index + firstLineBreak[0].length);
+  if (!firstLineBreak) return raw;
+  const content = blockSource.slice(firstLineBreak.index! + firstLineBreak[0].length);
   const indentation = content.split(/\r\n|\r|\n/u)
     .filter((line) => line.length > 0 && line.trim().length > 0)
-    .map((line) => /^ */u.exec(line)?.[0].length ?? 0);
+    .map((line) => /^ */u.exec(line)![0].length);
   if (!indentation.length) return raw;
   const width = Math.min(...indentation);
   if (!width) return raw;
@@ -276,7 +272,7 @@ function normalizeYamlBlockBreakIndent(raw: string, node: import('yaml').Scalar,
   });
 }
 
-function parseYamlNumber(raw: string, tag: string | undefined): TerraformValue {
+function parseYamlNumber(raw: string, tag: string): TerraformValue {
   try {
     if (tag === yamlTags.float && /^[+-]?\.(?:inf|Inf|INF)$/u.test(raw)) {
       return numberValue(raw.startsWith('-') ? '-Inf' : '+Inf');
@@ -290,7 +286,7 @@ function parseYamlNumber(raw: string, tag: string | undefined): TerraformValue {
     }
     return numberValue(parseTerraformNumber(cleaned));
   } catch {
-    throw new Error(`cannot parse ${JSON.stringify(raw)} as ${JSON.stringify(tag ?? yamlTags.float)}`);
+    throw new Error(`cannot parse ${JSON.stringify(raw)} as ${JSON.stringify(tag)}`);
   }
 }
 

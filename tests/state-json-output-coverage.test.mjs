@@ -39,6 +39,7 @@ function populatedState() {
   const source = JSON.parse(emptyStateSource('state-json-coverage'));
   source.outputs = {
     answer: { sensitive: false, value: 42, type: 'number' },
+    partial: { sensitive: true },
     malformed: 'not-an-output-object',
   };
   source.check_results = [{
@@ -109,6 +110,20 @@ function populatedState() {
       name: 'without_attributes',
       provider: 'provider["registry.terraform.io/hashicorp/test"]',
       instances: [{ schema_version: 0, dependencies: [] }],
+    },
+    {
+      mode: 'managed',
+      type: 'test_resource',
+      name: 'invalid_identity',
+      provider: 'provider["registry.terraform.io/hashicorp/test"]',
+      instances: [{ schema_version: 0, attributes: { id: 'invalid' }, identity: 'not-json', dependencies: [] }],
+    },
+    {
+      mode: 'managed',
+      type: 'test_resource',
+      name: 'scalar_identity',
+      provider: 'provider["registry.terraform.io/hashicorp/test"]',
+      instances: [{ schema_version: 0, attributes: { id: 'scalar' }, identity: 42, dependencies: [] }],
     },
   ];
   const parsed = parseStateFile(JSON.stringify(source));
@@ -193,6 +208,26 @@ test('renders terraform_data-specific masks and serialized sensitive paths', () 
   assert.equal(renderSensitiveValuesJson(typedIndexAttributes, parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":{"type":"number","value":1}}]]')), '{"items":[false,true]}');
   assert.equal(renderSensitiveValuesJson(parsedJson('{"value":"plain"}'), parsedJson('[[{"type":"get_attr","value":"value"},{"type":"get_attr","value":"nested"}]]')), undefined);
   assert.equal(renderSensitiveValuesJson(parsedJson('{"items":["first"]}'), parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":4}]]')), '{"items":true}');
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"items":[1,1]}'), parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":1}]]')), '{"items":true}');
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"items":["first","second"]}'), parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":0}]]')), '{"items":[true,false]}');
+  for (const path of [
+    '[[42]]',
+    '[[{"type":"get_attr"}]]',
+    '[[{"type":"get_attr","value":"missing"}]]',
+    '[[{"type":"index","value":"not-an-array-index"}]]',
+    '[[{"type":"index","value":true}]]',
+    '[[{"type":"unknown","value":"items"}]]',
+  ]) {
+    assert.equal(renderSensitiveValuesJson(parsedJson('{"items":["first","second"],"value":"plain"}'), parsedJson(path)), undefined, path);
+  }
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"items":["first","second"]}'),
+    parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":"not-an-array-index"}]]')), '{"items":true}');
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"items":["first","second"]}'),
+    parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":{"type":"string"}}]]')), '{"items":true}');
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"value":"plain"}'),
+    parsedJson('[[{"type":"get_attr","value":"value"},{"type":"index","value":"missing"}]]')), undefined);
+  assert.equal(renderSensitiveValuesJson(parsedJson('{"items":[{"name":"plain"}]}'),
+    parsedJson('[[{"type":"get_attr","value":"items"},{"type":"index","value":0},{"type":"get_attr","value":"missing"}]]')), undefined);
 });
 
 test('renders planned state values, deleted instances, and empty state representations', () => {
@@ -225,12 +260,21 @@ test('renders planned state values, deleted instances, and empty state represent
   assert.match(plannedWithOutputs, /"outputs":\{"answer":\{"sensitive":false,"value":42,"type":"number"\}\}/u);
   assert.match(plannedWithOutputs, /"root_module":\{"child_modules":/u);
   assert.equal(renderStateRepresentation(empty.state, new Map(), null), '{"format_version":"1.0","values":{"root_module":{}},"terraform_version":"1.17.3"}');
+  const withChecks = JSON.parse(renderStateRepresentation(populatedState(), new Map(), null));
+  assert.equal(withChecks.checks[0].status, 'fail');
+  const noChecksSource = JSON.parse(emptyStateSource());
+  noChecksSource.outputs = { answer: { value: 'ready', type: 'string' } };
+  const noChecksWithOutput = parseStateFile(JSON.stringify(noChecksSource));
+  assert.deepEqual(noChecksWithOutput.diagnostics, []);
+  assert.ok(noChecksWithOutput.state);
+  assert.equal(JSON.parse(renderStateJsonOutput(noChecksWithOutput.state)).values.outputs.answer.sensitive, false);
 });
 
 test('renders saved resources, module trees, outputs, checks, and planned state overrides', () => {
   const state = populatedState();
   const rendered = renderStateJsonOutput(state);
-  assert.match(rendered, /"outputs":\{"answer":\{"sensitive":false,"value":42,"type":"number"\},"malformed":\{\}\}/u);
+  assert.match(rendered, /"outputs":\{"answer":\{"sensitive":false,"value":42,"type":"number"\},"partial":\{"sensitive":true\},"malformed":\{\}\}/u);
+  assert.match(rendered, /"partial":\{"sensitive":true\}/u);
   assert.match(rendered, /"checks":\[\{"address":\{"kind":"check","name":"readiness","to_display":"check\.readiness"\},"status":"fail"/u);
   assert.ok(rendered.includes('module.parent.module.child.test_resource.item[\\"alpha\\"]'));
   assert.match(rendered, /"sensitive_values":\{"secret":true\}/u);
@@ -242,6 +286,12 @@ test('renders saved resources, module trees, outputs, checks, and planned state 
   assert.match(rendered, /"address":"ephemeral\.test_ephemeral\.token","mode":"ephemeral"/u);
   assert.match(rendered, /"identity_schema_version":1,"identity":\{\s*"key": "parsed"\s*\}/u);
   assert.match(rendered, /"name":"without_attributes","provider_name":"registry\.terraform\.io\/hashicorp\/test","schema_version":0\}/u);
+  assert.doesNotMatch(rendered, /"identity_schema_version":0,"identity":"not-json"/u);
+  assert.doesNotMatch(rendered, /"identity":42/u);
+
+  const unknownStateValue = renderStateValues(state, undefined, undefined, false,
+    new Map([[state.resources[0].instances[0], unknownValue(stringType)]]));
+  assert.equal(JSON.parse(unknownStateValue).root_module.child_modules[0].child_modules[0].resources[0].values, undefined);
 
   const resourceInstance = state.resources[0].instances[0];
   const overrideValue = objectValue(new Map([
@@ -275,14 +325,22 @@ test('renders saved resources, module trees, outputs, checks, and planned state 
     dependencies: ['terraform_data.parent'],
     value: objectValue(new Map([['output', unknownValue(stringType)]])),
   };
+  const indexedPlanned = {
+    ...unknownPlanned,
+    address: 'terraform_data.indexed["blue"]',
+    moduleAddress: undefined,
+    index: { kind: 'string', value: 'blue' },
+  };
   const planned = renderStateValues(state, new Map([
     [plannedExisting.address, plannedExisting],
     ['module.parent.module.child.test_resource.item[0]', null],
     [unknownPlanned.address, unknownPlanned],
+    [indexedPlanned.address, indexedPlanned],
   ]), '{}');
   assert.match(planned, /"id":"planned"/u);
   assert.doesNotMatch(planned, /"deposed_key"/u);
   assert.match(planned, /"address":"module\.new\.terraform_data\.future"/u);
+  assert.equal(JSON.parse(planned).root_module.resources.find((resource) => resource.address === 'terraform_data.indexed["blue"]').index, 'blue');
   assert.match(planned, /"depends_on":\["terraform_data\.parent"\]/u);
   assert.match(planned, /"sensitive_values":\{\}/u);
   assert.match(planned, /"values":\{\},"sensitive_values":\{\},"depends_on":\["terraform_data\.parent"\]/u);

@@ -86,6 +86,10 @@ test('creates, selects, lists, copies, and deletes local workspaces', (t) => {
     /Workspace "unknown" does not exist/);
   assert.match(run(directory, ['workspace', 'new', '-no-select', '-no-color', '-lock=false',
     '-lock-timeout=1h', 'unselected']).stdout, /Created workspace "unselected"/);
+  assert.match(run(directory, ['workspace', 'new', '-no-select', '-lock-timeout=1s', 'seconds']).stdout,
+    /Created workspace "seconds"/);
+  assert.match(run(directory, ['workspace', 'new', '-no-select', '-lock-timeout=1m', 'minutes']).stdout,
+    /Created workspace "minutes"/);
   writeFileSync(join(directory, 'broken.tfstate'), '{ invalid');
   assert.match(run(directory, ['workspace', 'new', '-no-select', '-state=broken.tfstate', 'broken-copy'], 1).stderr,
     /JSON|object|state|quoted property/i);
@@ -93,6 +97,7 @@ test('creates, selects, lists, copies, and deletes local workspaces', (t) => {
 
 test('validates workspace names and command options', (t) => {
   const directory = fixture(t);
+  assert.match(run(directory, ['workspace'], 1).stderr, /Usage: terraform-ts workspace/);
   assert.match(run(directory, ['workspace', 'select'], 1).stderr,
     /Usage: terraform-ts workspace select/);
   assert.match(run(directory, ['workspace', 'select', '-or-create=maybe', 'new'], 1).stderr,

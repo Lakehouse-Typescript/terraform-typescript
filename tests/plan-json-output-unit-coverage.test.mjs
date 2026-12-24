@@ -332,6 +332,18 @@ test('renders saved moved, deposed, no-op, and generated resource changes', asyn
   assert.equal(await renderPlanHumanDetails(plan({ changed: false })), undefined);
 });
 
+test('renders default replacement order and numeric address indexes', async () => {
+  const output = JSON.parse(await renderPlanJsonOutput(plan({
+    changes: [
+      { address: 'terraform_data.replaced', action: 'replace' },
+      { address: 'terraform_data.indexed[2]', action: 'create' },
+    ],
+  })));
+  const changes = Object.fromEntries(output.resource_changes.map((change) => [change.address, change]));
+  assert.deepEqual(changes['terraform_data.replaced'].change.actions, ['delete', 'create']);
+  assert.deepEqual(changes['terraform_data.indexed[2]'].index, 2);
+});
+
 test('rejects saved plans without state snapshots, with invalid states, or with inconsistent provider versions', async () => {
   await assert.rejects(() => renderPlanJsonOutput(plan({ prior_state_snapshot: undefined })), /state snapshot required/);
   await assert.rejects(() => renderPlanJsonOutput(plan({ resulting_state: '{}' })), /Unable to produce plan JSON/);
@@ -823,6 +835,26 @@ test('renders lifecycle action trigger details from provider schemas', async (t)
     calling_resource_address: 'terraform_data.caller',
   });
 
+  const unknownConfigValue = Buffer.from(encodeDynamicValue(unknownValue(dynamicType), dynamicType).msgpack).toString('base64');
+  const unknownConfig = JSON.parse(await renderPlanJsonOutput(plan({
+    directory,
+    action_invocations: [{
+      source: providerSource,
+      provider_version: '0.1.0',
+      protocol_version: 6,
+      provider_local_name: 'example',
+      provider_config: '',
+      type_name: 'example_record',
+      action_name: 'run',
+      action_block: actionBlock,
+      schema_version: 0,
+      action_scope: '',
+      config_value: unknownConfigValue,
+      trigger: { kind: 'invoke' },
+    }],
+  })));
+  assert.deepEqual(unknownConfig.action_invocations[0].config_values, {});
+
   await withEnvironment({ TF_ACTION_FIXTURE_OMIT_ACTION: '1' }, async () => {
     await assert.rejects(() => renderPlanJsonOutput(plan({
       directory,
@@ -852,6 +884,14 @@ test('reports provider schema warnings, errors, missing resources, and state ver
   });
   await withEnvironment({ TF_IDENTITY_FIXTURE_SCHEMA_WARNING: undefined, TF_IDENTITY_FIXTURE_SCHEMA_ERROR: '1' }, async () => {
     await assert.rejects(() => loadProviderSchemas(directory, selection), /Fixture schema error/u);
+  });
+  await withEnvironment({
+    TF_IDENTITY_FIXTURE_SCHEMA_WARNING: undefined,
+    TF_IDENTITY_FIXTURE_SCHEMA_ERROR: undefined,
+    TF_IDENTITY_FIXTURE_SCHEMA_DIAGNOSTIC_DEFAULTS: '1',
+  }, async () => {
+    await assert.rejects(() => loadProviderSchemas(directory, selection), (error) =>
+      error instanceof Error && error.message.startsWith(`Provider ${providerSource}:`));
   });
 
   await assert.rejects(() => renderPlanJsonOutput(plan({

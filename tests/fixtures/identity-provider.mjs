@@ -56,6 +56,9 @@ server.addService(service, {
     ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_SPARSE_WARNING === '1' ? {
       diagnostics: [{ severity: 'WARNING' }],
     } : {}),
+    ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_DIAGNOSTIC_DEFAULTS === '1' ? {
+      diagnostics: [{ severity: 0 }],
+    } : {}),
     ...(process.env.TF_IDENTITY_FIXTURE_SCHEMA_ERROR === '1' ? {
       diagnostics: [{ severity: 'ERROR', summary: 'Fixture schema error.' }],
     } : {}),

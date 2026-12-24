@@ -542,6 +542,28 @@ test('verifies SSH host keys supplied as public keys and SHA256 fingerprints', a
   await assert.rejects(client.run({ connection: ['host_key = "not a host key"'] }), /must be a public key or SHA256 fingerprint/);
 });
 
+test('configures SSH authentication from private-key, password, and certificate settings', async (t) => {
+  const client = fixture(t);
+  await client.run({ connection: [
+    'private_key = "fixture-private-key"',
+    'password = "fixture-password"',
+    'certificate = "fixture-certificate"',
+  ] });
+  const configured = client.connections.at(-1);
+  assert.deepEqual(configured.authHandler, ['none', 'publickey', 'password', 'keyboard-interactive']);
+  assert.equal(configured.privateKey, 'fixture-private-key');
+  assert.equal(configured.password, 'fixture-password');
+  assert.equal(configured.certificate, 'fixture-certificate');
+  assert.equal(configured.tryKeyboard, true);
+
+  await client.run();
+  const unauthenticated = client.connections.at(-1);
+  assert.deepEqual(unauthenticated.authHandler, ['none']);
+  assert.equal(unauthenticated.privateKey, undefined);
+  assert.equal(unauthenticated.password, undefined);
+  assert.equal(unauthenticated.certificate, undefined);
+});
+
 test('orders SSH agent identities using the configured private key', { skip: process.platform === 'win32' }, async (t) => {
   const target = ssh2.utils.generateKeyPairSync('ed25519');
   const other = ssh2.utils.generateKeyPairSync('ed25519');

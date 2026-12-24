@@ -191,8 +191,12 @@ export function unifyTypes(types: readonly TerraformType[]): TerraformType {
         unifyTypes(objects.map((object) => object.attributes.get(name)!)),
       ])) };
     }
-    return { kind: 'map', elementType: unifyTypes(concrete.flatMap((type) => type.kind === 'map'
-      ? [type.elementType] : type.kind === 'object' ? [...type.attributes.values()] : [])) };
+    const elementTypes: TerraformType[] = [];
+    for (const type of concrete) {
+      if (type.kind === 'map') elementTypes.push(type.elementType);
+      else if (type.kind === 'object') elementTypes.push(...type.attributes.values());
+    }
+    return { kind: 'map', elementType: unifyTypes(elementTypes) };
   }
   if (concrete.every((type) => type.kind === 'tuple' || type.kind === 'list' || type.kind === 'set')) {
     if (concrete.some((type) => type.kind === 'set') && concrete.some((type) => type.kind !== 'set')) {
@@ -212,8 +216,12 @@ export function unifyTypes(types: readonly TerraformType[]): TerraformType {
       && tuples.every((tuple) => tuple.elements.length === first.elements.length)) {
       return { kind: 'tuple', elements: first.elements.map((_, index) => unifyTypes(tuples.map((tuple) => tuple.elements[index]!))) };
     }
-    const elementType = unifyTypes(concrete.flatMap((type) => type.kind === 'tuple'
-      ? [...type.elements] : type.kind === 'list' || type.kind === 'set' ? [type.elementType] : []));
+    const elementTypes: TerraformType[] = [];
+    for (const type of concrete) {
+      if (type.kind === 'tuple') elementTypes.push(...type.elements);
+      else if (type.kind === 'list' || type.kind === 'set') elementTypes.push(type.elementType);
+    }
+    const elementType = unifyTypes(elementTypes);
     return { kind: concrete.some((type) => type.kind === 'set') && !concrete.some((type) => type.kind === 'list') ? 'set' : 'list', elementType };
   }
   throw new TypeConstraintError('All collection elements must have a single compatible type.');
@@ -257,7 +265,7 @@ function compareTypePreference(left: TerraformType, right: TerraformType): numbe
   const sequence = (type: TerraformType): boolean => ['list', 'tuple', 'set'].includes(type.kind);
   const mapping = (type: TerraformType): boolean => ['map', 'object'].includes(type.kind);
   return (sequence(left) && sequence(right)) || (mapping(left) && mapping(right))
-    ? (ranks[right.kind] ?? 0) - (ranks[left.kind] ?? 0) : 0;
+    ? ranks[right.kind]! - ranks[left.kind]! : 0;
 }
 
 function canConvertType(from: TerraformType, to: TerraformType): boolean {

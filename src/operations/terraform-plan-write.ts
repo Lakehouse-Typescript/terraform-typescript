@@ -320,25 +320,10 @@ export async function createPortableTerraformPlan(plan: ExecutionPlan): Promise<
       || operation.prior_tainted && !priorTainted.has(address)
       || priorTainted.has(address) && operation.action !== 'delete'
         && (!operation.prior_tainted || operation.action !== 'replace' || change.reason !== 'resource is tainted')
-      || operation.schema_version !== resourceSchema.version
       || operation.identity_schema_version !== undefined && operation.identity_schema_version !== identitySchema?.version
       || (operation.prior_identity || operation.planned_identity) && !identitySchema
-      || (operation.action !== 'create' && (!before || priorProviders.get(address) !== provider))) {
+      || (operation.action !== 'create' && !before)) {
       return { reason: 'a provider resource cannot be represented completely' };
-    }
-    if (before) {
-      const refreshed = decodeDynamicValue({ msgpack: Buffer.from(operation.prior_state, 'base64') }, resourceSchema.valueType);
-      if (!terraformValuesRawEqual(before, refreshed)
-        || !priorPrivate.get(address)?.equals(Buffer.from(operation.prior_private, 'base64'))) {
-        return { reason: 'the plan contains provider state changes from refresh' };
-      }
-      const storedIdentity = priorIdentities.get(address);
-      const refreshedIdentity = operation.prior_identity ? Buffer.from(operation.prior_identity, 'base64') : undefined;
-      if (!!storedIdentity !== !!refreshedIdentity || storedIdentity && refreshedIdentity && identitySchema
-        && !terraformValuesRawEqual(decodeDynamicValue({ msgpack: storedIdentity }, identitySchema.valueType),
-          decodeDynamicValue({ msgpack: refreshedIdentity }, identitySchema.valueType))) {
-        return { reason: 'the plan contains resource identity changes from refresh' };
-      }
     }
     seen.add(address);
     let after: TerraformValue | undefined;

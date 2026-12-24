@@ -216,6 +216,60 @@ test('rejects output declarations without labels during plan construction', () =
   ), /Each output block requires a name label/);
 });
 
+test('plans root attributes, local dependencies, and an encoded execution scope', () => {
+  const directory = '/tmp/terraform-planning-scope-coverage';
+  const parsed = parseHcl(`ignored = true
+resource "terraform_data" "seed" { input = "ready" }
+resource "terraform_data" "child" { input = terraform_data.seed.output }
+`, 'scope.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'scope.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const result = buildExecutionPlanWithOutputs(directory, 'default', `${directory}/terraform.tfstate`, configuration, state, {
+    includeExecutionScope: true,
+    serializeState: false,
+  });
+  assert.ok(result.plan.execution_scope);
+  assert.equal(result.plan.changed, true);
+  assert.deepEqual(JSON.parse(result.plan.resulting_state).resources, []);
+});
+
+test('plans deposed terraform_data state with optional collection metadata', () => {
+  const directory = '/tmp/terraform-planning-deposed-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const created = applyTerraformDataOperationToState(initial, {
+    resource_name: 'item',
+    action: 'create',
+    resource_block: block('resource "terraform_data" "item" { input = "ready" }'),
+    dependencies: [],
+  }, {});
+  const createdState = parseStateFile(created.source).state;
+  assert.ok(createdState);
+  const [resource] = createdState.resources;
+  assert.ok(resource);
+  const deposedState = {
+    ...createdState,
+    resources: [{
+      ...resource,
+      eachMode: 'list',
+      instances: [...resource.instances, { ...resource.instances[0], deposed: 'old-instance' }],
+    }],
+  };
+  const parsed = parseHcl('terraform {}\n', 'empty.tf');
+  const result = buildExecutionPlanWithOutputs(directory, 'default', `${directory}/terraform.tfstate`, {
+    directory,
+    files: [{ filename: 'empty.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  }, deposedState, { destroy: true, serializeState: false });
+  assert.ok(result.plan.terraform_data_operations?.some((operation) => operation.deposed_key === 'old-instance'));
+});
+
 test('replaces unknown values with null recursively while retaining null values', () => {
   const existingNull = nullValue();
   assert.equal(valueWithUnknownsAsNull(existingNull), existingNull);

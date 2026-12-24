@@ -300,6 +300,37 @@ test('applies targeted saved plans and shows plans created without refresh', (t)
   assert.match(shown.output, /resource refresh enabled/u);
 });
 
+test('reads state outputs in human, JSON, and raw forms', (t) => {
+  const { directory, run } = configuredCommand(t, 'terraform {}\n');
+  writeFileSync(join(directory, 'terraform.tfstate'), JSON.stringify({
+    version: 4,
+    terraform_version: '1.17.3',
+    serial: 1,
+    lineage: '12345678-1234-1234-1234-123456789abc',
+    outputs: {
+      text: { value: 'hello', type: 'string', sensitive: false },
+      count: { value: 42, type: 'number', sensitive: false },
+      flag: { value: true, type: 'bool', sensitive: false },
+      secret: { value: 'hidden', type: 'string', sensitive: true },
+      object: { value: { nested: 'value' }, type: ['object', { nested: 'string' }], sensitive: false },
+      incomplete: { type: 'string', sensitive: false },
+    },
+    resources: [],
+  }));
+
+  assert.equal(run(['output', 'text']).output.trim(), '"hello"');
+  assert.equal(run(['output', '-raw', 'text']).output, 'hello');
+  assert.equal(run(['output', '-raw', 'count']).output, '42');
+  assert.equal(run(['output', '-raw', 'flag']).output, 'true');
+  assert.equal(run(['output', '-raw', 'object']).status, 1);
+  assert.match(run(['output', 'missing']).output, /not present in state/u);
+  assert.equal(run(['output', 'incomplete']).status, 1);
+  assert.deepEqual(JSON.parse(run(['output', '-json']).output).text, {
+    value: 'hello', type: 'string', sensitive: false,
+  });
+  assert.match(run(['output']).output, /secret = \(sensitive value\)/u);
+});
+
 test('applies unchanged configuration directly with human and JSON output', (t) => {
   const { run } = configuredCommand(t, 'terraform {}\n');
 
@@ -379,6 +410,19 @@ test('applies changed built-in resource plans with human and JSON output', (t) =
   const json = jsonProject.run(['apply', '-auto-approve', '-json']);
   assert.equal(json.status, 0, json.output);
   assert.match(json.output, /"operation":"apply"/u);
+});
+
+test('applies with locking disabled and copies unchanged state to an output path', (t) => {
+  const changed = configuredCommand(t, 'resource "terraform_data" "item" { input = "ready" }\n');
+  const applied = changed.run(['apply', '-auto-approve', '-lock=false']);
+  assert.equal(applied.status, 0, applied.output);
+  assert.match(applied.output, /1 added/u);
+
+  const copied = configuredCommand(t, 'terraform {}\n');
+  const result = copied.run(['apply', '-auto-approve', '-json', '-state-out=copy.tfstate']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /"operation":"apply"/u);
+  assert.equal(JSON.parse(readFileSync(join(copied.directory, 'copy.tfstate'), 'utf8')).version, 4);
 });
 
 test('validates explicit planning variables against declarations and types', (t) => {

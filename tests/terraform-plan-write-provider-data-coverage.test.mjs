@@ -8,7 +8,7 @@ import test from 'node:test';
 import { readTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 import { createPortableTerraformPlan, readEmbeddedTerraformPlan } from '../dist/operations/terraform-plan-write.js';
 import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
-import { dynamicType, unknownValue } from '../dist/runtime/value.js';
+import { dynamicType, objectValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const provider = fileURLToPath(new URL('./fixtures/identity-provider.mjs', import.meta.url));
@@ -94,6 +94,12 @@ check "health" {
     provider_operations: firstPlan.provider_operations.map((operation) => ({ ...operation, type_name: 'missing_item' })),
   });
   assert.deepEqual(unknownResource, { reason: 'a provider resource schema is outside the portable subset' });
+  const updateWithoutPrior = await createPortableTerraformPlan({
+    ...firstPlan,
+    changes: firstPlan.changes.map((change) => ({ ...change, action: 'update' })),
+    provider_operations: firstPlan.provider_operations.map((operation) => ({ ...operation, action: 'update' })),
+  });
+  assert.deepEqual(updateWithoutPrior, { reason: 'a provider resource cannot be represented completely' });
 
   const missingSchemaDirectory = mkdtempSync(join(tmpdir(), 'terraform-plan-write-missing-schema-'));
   t.after(() => rmSync(missingSchemaDirectory, { recursive: true, force: true }));
@@ -148,6 +154,26 @@ resource "example_item" "item" { name = "one" }
   assert.equal(refreshPlan.planning_mode, 'refresh-only');
   const refreshedOperation = refreshPlan.provider_operations?.find((operation) => operation.refresh_only);
   assert.ok(refreshedOperation);
+  const invalidRefreshOnly = await createPortableTerraformPlan({
+    ...refreshPlan,
+    provider_operations: refreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, schema_version: operation.schema_version + 1 }
+      : operation),
+  });
+  assert.deepEqual(invalidRefreshOnly, { reason: 'a refreshed resource cannot be represented completely' });
+
+  const changedIdentity = Buffer.from(encodeDynamicValue(
+    objectValue(new Map([['id', stringValue('different')]])),
+    { kind: 'object', attributes: new Map([['id', stringType]]) },
+  ).msgpack).toString('base64');
+  const mismatchedIdentity = await createPortableTerraformPlan({
+    ...refreshPlan,
+    provider_operations: refreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, planned_identity: changedIdentity }
+      : operation),
+  });
+  assert.deepEqual(mismatchedIdentity, { reason: 'a refreshed resource identity changed' });
+
   const mismatchedRefresh = await createPortableTerraformPlan({
     ...refreshPlan,
     provider_operations: refreshPlan.provider_operations.map((operation) => operation === refreshedOperation
@@ -180,4 +206,28 @@ resource "example_item" "item" { name = "one" }
       : operation),
   });
   assert.deepEqual(mismatchedAction, { reason: 'a refreshed resource does not match its prior state' });
+
+  const unknownRefreshValue = Buffer.from(encodeDynamicValue(unknownValue(dynamicType), dynamicType).msgpack).toString('base64');
+  const incompleteRefresh = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    provider_operations: normalRefreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, planned_state: unknownRefreshValue }
+      : operation),
+  });
+  assert.deepEqual(incompleteRefresh, { reason: 'a refreshed resource is incomplete' });
+
+  const missingPrior = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    provider_operations: normalRefreshPlan.provider_operations.map((operation) => operation === refreshedOperation
+      ? { ...operation, resource_name: 'missing' }
+      : operation),
+  });
+  assert.deepEqual(missingPrior, { reason: 'a refreshed resource has no prior state' });
+
+  const refreshWithMove = await createPortableTerraformPlan({
+    ...normalRefreshPlan,
+    moved_state: normalRefreshPlan.prior_state_snapshot,
+    moved_addresses: [{ from: 'example_item.old', to: 'example_item.new' }],
+  });
+  assert.deepEqual(refreshWithMove, { reason: 'resource refresh is combined with state migrations' });
 });

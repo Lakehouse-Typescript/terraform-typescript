@@ -173,6 +173,16 @@ test('state list selects indexed and data resources and prefers current instance
 
   const identities = JSON.parse(run(directory, ['state', 'identities', '-json', '-state=addresses.tfstate']).stdout);
   assert.deepEqual(identities['terraform_data.duplicate'], { version: 'current' });
+  assert.deepEqual(JSON.parse(run(directory, ['state', 'identities', '-json', '-state=addresses.tfstate',
+    'terraform_data.duplicate']).stdout), {
+    'terraform_data.duplicate': { version: 'current' },
+  });
+  assert.deepEqual(JSON.parse(run(directory, ['state', 'identities', '-json', '-state=addresses.tfstate',
+    '-id=current-id']).stdout), {
+    'terraform_data.duplicate': { version: 'current' },
+  });
+  assert.deepEqual(JSON.parse(run(directory, ['state', 'identities', '-json', '-state=addresses.tfstate',
+    '-id=missing']).stdout), {});
 });
 
 test('accepts each state-command lock timeout unit', (t) => {

@@ -300,3 +300,60 @@ resource "terraform_data" "target" {
   assert.ok(results.some((entry) => entry.resource === 'data.example_lookup.lookup'
     && JSON.stringify(entry.attribute) === JSON.stringify(['items'])));
 });
+
+test('handles incomplete traversal and module paths and preserves labelled nested blocks', () => {
+  const child = snapshot([
+    'resource "terraform_data" "source" { input = "child" }',
+    'output "value" { value = terraform_data.source.output }',
+    'output { value = terraform_data.source.id }',
+  ].join('\n'), { address: 'module.child', name: 'child' });
+  const root = snapshot([
+    'resource "terraform_data" "source" { input = "root" }',
+    'resource "terraform_data" "target" { input = [module.missing.value, module.child.value, data[0], resource[0], data.missing.lookup, resource.missing.item, example_item.labelled.settings["east"].value, example_item.labelled.missing.value, example_item.plain.settings.value, example_item.dynamic.settings.value] }',
+    'resource "example_item" "labelled" {',
+    '  settings "east" { value = terraform_data.source.output }',
+    '  settings "west" { value = "unused" }',
+    '}',
+    'resource "example_item" "plain" {',
+    '  settings {',
+    '    value = terraform_data.source.id',
+    '  }',
+    '}',
+    'resource "example_item" "dynamic" {',
+    '  dynamic {',
+    '    for_each = []',
+    '    content {',
+    '      value = terraform_data.source.id',
+    '    }',
+    '  }',
+    '  dynamic "other" {',
+    '    for_each = []',
+    '    content { value = terraform_data.source.output }',
+    '  }',
+    '}',
+  ].join('\n'), { children: [child] });
+  const setting = { kind: 'object', attributes: new Map([['value', { kind: 'string' }]]) };
+  const providerSchema = schema({
+    kind: 'object',
+    attributes: new Map([['settings', { kind: 'map', elementType: setting }]]),
+  });
+  const results = relevantAttributes(plan(root, {
+    changes: [
+      { address: 'terraform_data.target' },
+      { address: 'example_item.labelled' },
+      { address: 'example_item.dynamic' },
+    ],
+    provider_module_outputs: [
+      { module_address: 'module[invalid', blocks: child.blocks },
+      { module_address: 'module.child', blocks: child.blocks },
+    ],
+  }), [], new Map([['registry.terraform.io/example/example', providerSchema]]));
+
+  assert.ok(results.some((entry) => entry.resource === 'example_item.labelled'
+    && JSON.stringify(entry.attribute) === JSON.stringify(['settings', 'east', 'value'])));
+  assert.ok(results.some((entry) => entry.resource === 'terraform_data.source' && entry.attribute[0] === 'id'));
+  assert.ok(results.some((entry) => entry.resource === 'example_item.plain'
+    && JSON.stringify(entry.attribute) === JSON.stringify(['settings', 'value'])));
+  assert.ok(results.some((entry) => entry.resource === 'module.child.terraform_data.source' && entry.attribute[0] === 'output'));
+  assert.ok(results.every((entry) => !JSON.stringify(entry.attribute).includes('west')));
+});

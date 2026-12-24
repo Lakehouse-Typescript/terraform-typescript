@@ -187,6 +187,14 @@ async function fixture(t, options = {}) {
             send(200, { Results: [] });
             return;
           }
+          if (options.invalidCasPairResponse) {
+            send(200, { Results: [{}] });
+            return;
+          }
+          if (options.invalidCasNonArrayResponse) {
+            send(200, { Results: null });
+            return;
+          }
           const current = records.get(item.Key);
           if ((current?.ModifyIndex ?? 0) !== item.Index) {
             send(409, { Errors: [{ What: 'cas conflict' }] });
@@ -214,11 +222,15 @@ async function fixture(t, options = {}) {
           send(200, { Keys: 'not-an-array' });
           return;
         }
-        const keys = [...records.keys()].filter((entry) => entry.startsWith(key)).sort();
+        const keys = options.workspaceKeys ?? [...records.keys()].filter((entry) => entry.startsWith(key)).sort();
         send(keys.length ? 200 : 404, keys);
         return;
       }
       if (incoming.method === 'GET') {
+        if (options.invalidPairResponse) {
+          send(200, { Key: key });
+          return;
+        }
         const pair = records.get(key);
         send(pair ? 200 : 404, pair ? [pair] : []);
         return;
@@ -238,11 +250,16 @@ async function fixture(t, options = {}) {
         return;
       }
       if (incoming.method === 'PUT' && url.searchParams.has('release')) {
+        if (options.declineLockRelease) {
+          send(200, 'false', 'text/plain');
+          return;
+        }
         const session = url.searchParams.get('release');
         const pair = records.get(key);
         if (pair?.Session === session) {
           delete pair.Session;
           pair.ModifyIndex = ++modifyIndex;
+          if (options.flagsAfterRelease !== undefined) pair.Flags = options.flagsAfterRelease;
           send(200, 'true', 'text/plain');
         } else send(200, 'false', 'text/plain');
         return;
@@ -251,6 +268,10 @@ async function fixture(t, options = {}) {
         if (rejectLockInfoWrite && key.endsWith('/.lockinfo')) {
           rejectLockInfoWrite = false;
           send(500, { Errors: [{ What: 'lock metadata write failed' }] });
+          return;
+        }
+        if (options.declineLockInfoWrite && key.endsWith('/.lockinfo')) {
+          send(200, 'false', 'text/plain');
           return;
         }
         store(key, body.toString('base64'), Number(url.searchParams.get('flags') ?? 0));
@@ -419,6 +440,63 @@ test('rejects malformed and corrupted manifests and deletes every state chunk', 
   assert.equal(manifest.chunks.some((key) => records.has(key)), false);
 });
 
+test('handles malformed Consul workspace and state response shapes', async (t) => {
+  const workspaces = await fixture(t, {
+    workspaceKeys: ['fixture/state-env:blue', 17, 'unrelated', 'fixture/state-env:nested/child', 'fixture/state-env:'],
+  });
+  assert.deepEqual(await listConsulWorkspaces(workspaces.location()), ['default', 'blue']);
+
+  const nonArray = await fixture(t, { invalidPairResponse: true });
+  await assert.rejects(readConsulState(nonArray.location({ lock: false })), /invalid state entry/u);
+
+  const flags = await fixture(t);
+  const flagsLocation = flags.location({ lock: false });
+  flags.records.set(flagsLocation.path, {
+    Key: flagsLocation.path,
+    Value: Buffer.from('{"version":4}').toString('base64'),
+    ModifyIndex: 3,
+  });
+  assert.equal(await readConsulState(flagsLocation), '{"version":4}');
+
+  const invalidTransactionShape = await fixture(t, { invalidCasPairResponse: true });
+  await assert.rejects(writeConsulState(invalidTransactionShape.location({ lock: false }), '{"version":4}'),
+    /invalid state transaction/u);
+
+  const nonArrayTransactionResults = await fixture(t, { invalidCasNonArrayResponse: true });
+  await assert.rejects(writeConsulState(nonArrayTransactionResults.location({ lock: false }), '{"version":4}'),
+    /invalid state transaction/u);
+});
+
+test('covers Consul workspace deletion, manifests, chunk values, and state index fallback', async (t) => {
+  const { records, location } = await fixture(t);
+  const absent = location({ path: 'fixture/absent', lock: false });
+  await deleteConsulState(absent);
+
+  const malformedJson = location({ path: 'fixture/malformed-json', lock: false });
+  records.set(malformedJson.path, {
+    Key: malformedJson.path,
+    Value: Buffer.from('{malformed state').toString('base64'),
+    ModifyIndex: 4,
+  });
+  assert.equal(await readConsulState(malformedJson), '{malformed state');
+
+  const chunked = location({ path: 'fixture/null-chunk', lock: false });
+  const source = JSON.stringify({ payload: randomBytes(600_000).toString('base64') });
+  await writeConsulState(chunked, source);
+  const manifest = JSON.parse(Buffer.from(records.get(chunked.path).Value, 'base64').toString('utf8'));
+  records.set(manifest.chunks[0], { ...records.get(manifest.chunks[0]), Value: null });
+  await assert.rejects(readConsulState(chunked), /checksum does not match/u);
+
+  const existing = location({ path: 'fixture/existing', lock: false });
+  records.set(existing.path, {
+    Key: existing.path,
+    Value: Buffer.from('{"version":4}').toString('base64'),
+    ModifyIndex: 5,
+  });
+  await writeConsulState(existing, '{"version":4,"serial":1}');
+  assert.equal(await readConsulState(existing), '{"version":4,"serial":1}');
+});
+
 test('locks state with sessions and releases or force-unlocks safely', async (t) => {
   const { location } = await fixture(t);
   const first = location();
@@ -447,6 +525,97 @@ test('locks state with sessions and releases or force-unlocks safely', async (t)
   await initializeConsulState(location({}, 'blue'), 'blue');
 });
 
+test('handles lock metadata fallbacks and release failures', async (t) => {
+  const previousUser = process.env.USER;
+  const previousUsername = process.env.USERNAME;
+  t.after(() => {
+    if (previousUser === undefined) delete process.env.USER;
+    else process.env.USER = previousUser;
+    if (previousUsername === undefined) delete process.env.USERNAME;
+    else process.env.USERNAME = previousUsername;
+  });
+  delete process.env.USER;
+  process.env.USERNAME = 'consul-user';
+
+  const { records, location } = await fixture(t);
+  const state = location();
+  let release = await acquireConsulStateLock(state, 'plan');
+  let info = JSON.parse(Buffer.from(records.get(state.path + '/.lockinfo').Value, 'base64').toString('utf8'));
+  assert.match(info.Who, /^consul-user@/u);
+  await release();
+
+  delete process.env.USERNAME;
+  release = await acquireConsulStateLock(state, 'plan');
+  info = JSON.parse(Buffer.from(records.get(state.path + '/.lockinfo').Value, 'base64').toString('utf8'));
+  assert.match(info.Who, /^terraform@/u);
+  records.delete(state.path + '/.lockinfo');
+  await release();
+
+  const malformed = location();
+  release = await acquireConsulStateLock(malformed, 'plan');
+  records.set(malformed.path + '/.lockinfo', {
+    ...records.get(malformed.path + '/.lockinfo'),
+    Value: null,
+  });
+  await release();
+
+  const declined = await fixture(t, { declineLockInfoWrite: true });
+  await assert.rejects(acquireConsulStateLock(declined.location(), 'plan'), /did not store the state entry/u);
+  assert.equal(declined.sessions.size, 0);
+
+  const declinedRelease = await fixture(t, { declineLockRelease: true });
+  const declineLocation = declinedRelease.location();
+  const releaseDeclined = await acquireConsulStateLock(declineLocation, 'plan');
+  await assert.rejects(releaseDeclined(), /lock was lost/u);
+  assert.equal(declineLocation.lock, undefined);
+});
+
+test('validates lock timeout values before creating Consul sessions', async (t) => {
+  const { location, sessions } = await fixture(t);
+  await assert.rejects(acquireConsulStateLock(location(), 'plan', Number.NaN), /non-negative duration/u);
+  await assert.rejects(acquireConsulStateLock(location(), 'plan', -1), /non-negative duration/u);
+  assert.equal(sessions.size, 0);
+});
+
+test('leaves a lock key alone when its flags change during release', async (t) => {
+  const { records, location } = await fixture(t, { flagsAfterRelease: 0 });
+  const state = location();
+  const release = await acquireConsulStateLock(state, 'plan');
+  await release();
+  const pair = records.get(state.path + '/.lock');
+  assert.ok(pair);
+  assert.equal(pair.Flags, 0);
+});
+
+test('uses Unix sockets and selects HTTPS transport for Consul requests', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-consul-socket-'));
+  const socketPath = join(directory, 'consul.sock');
+  const server = createServer((_incoming, outgoing) => {
+    outgoing.writeHead(404, { 'Content-Type': 'application/json' });
+    outgoing.end('[]');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const unix = createConsulStateLocation({ address: `unix://${socketPath}`, path: 'fixture/state' }, 'default');
+  assert.equal(await readConsulState(unix), undefined);
+
+  const http = await fixture(t);
+  const plainAddress = http.location().settings.address.href;
+  const secure = createConsulStateLocation({
+    address: plainAddress.replace('http:', 'https:'), path: 'fixture/state', lock: false,
+  }, 'default');
+  await assert.rejects(readConsulState(secure));
+
+  const defaultPort = createConsulStateLocation({ address: 'http://127.0.0.1', path: 'fixture/state' }, 'default');
+  await assert.rejects(readConsulState(defaultPort));
+});
+
 test('cleans up failed sessions and retries a contested lock acquisition', async (t) => {
   const failed = await fixture(t, { rejectLockInfoWrite: true });
   await assert.rejects(acquireConsulStateLock(failed.location(), 'plan'), /HTTP 500/u);
@@ -471,10 +640,11 @@ test('renews a Consul lock and marks it lost after renewal failures', async (t) 
   const healthy = await fixture(t);
   const healthyLocation = healthy.location();
   const releaseHealthy = await acquireConsulStateLock(healthyLocation, 'plan');
+  const healthyLock = healthyLocation.lock;
   renewalCallbacks[0]();
-  await healthyLocation.lock.renewal;
-  assert.equal(healthyLocation.lock.lost, undefined);
   await releaseHealthy();
+  assert.equal(healthyLock.lost, undefined);
+  renewalCallbacks[0]();
 
   const failing = await fixture(t, { failRenewal: true });
   const failingLocation = failing.location();

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parseHcl } from '../dist/hcl/parser.js';
+import { loadQueryConfiguration } from '../dist/config/query-loader.js';
 import {
   containsUnknown, dynamic, queryArgument, queryDiagnostics, queryLimit, record, runResourceQueries,
   unimplemented, validateListArguments, validateListBlock,
@@ -144,4 +148,64 @@ test('validates list argument values and skips unknown values', () => {
   assert.throws(() => validateListArguments(listBlock('provider = example\nlimit = -1'), {}), /non-negative/);
   assert.throws(() => validateListArguments(listBlock('provider = example\ninclude_resource = "maybe"'), {}), /cannot be converted/);
   assert.throws(() => validateListArguments(listBlock('provider = example\nfor_each = ["blue"]'), {}), /map or a set/);
+});
+
+test('loads query files and reports invalid list traversals and query block types', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-query-loader-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'main.tf'), `resource "terraform_data" "valid" {
+  input = list.example_item.items.data[0].state
+}
+resource "terraform_data" "bad_data" {
+  input = list.example_item.items.other[0].state
+}
+resource "terraform_data" "bad_index" {
+  input = list.example_item.items.data.name.state
+}
+resource "terraform_data" "bad_result" {
+  input = list.example_item.items.data[0].name
+}
+resource "terraform_data" "missing_list" {
+  input = list.example_item.missing.data[0].state
+}
+resource "terraform_data" "splat_data" {
+  input = list.example_item.items.*.state
+}
+resource "terraform_data" "splat_index" {
+  input = list.example_item.items.data.*.state
+}
+resource "terraform_data" "expanded" {
+  input = list.example_item.items["west"].data[0].identity
+}
+resource "terraform_data" "short_reference" {
+  input = list.example_item
+}
+resource "terraform_data" "multiline_reference" {
+  input = (list.example_item.items.data[0].
+    name)
+}
+`);
+  writeFileSync(join(directory, 'first.tfquery.hcl'), `list "example_item" "items" {
+  provider = example
+  for_each = { west = "west" }
+}
+resource "terraform_data" "invalid" { input = "query files allow lists only" }
+unsupported = true
+`);
+  writeFileSync(join(directory, 'second.tfquery.json'), JSON.stringify({
+    list: { example_item: { json_items: { provider: 'example' } } },
+  }));
+  writeFileSync(join(directory, 'broken.tfquery.json'), '{ invalid');
+
+  const configuration = await loadQueryConfiguration(directory);
+  const errors = configuration.diagnostics.map((diagnostic) => diagnostic.summary);
+  const traversalDetails = configuration.diagnostics
+    .filter((diagnostic) => diagnostic.summary === 'Invalid list resource traversal')
+    .map((diagnostic) => diagnostic.detail ?? '');
+  assert.equal(configuration.files.some((file) => file.filename === 'second.tfquery.json' && file.format === 'json'), true);
+  assert.equal(errors.filter((summary) => summary === 'Invalid list resource traversal').length, 4);
+  assert.equal(errors.filter((summary) => summary === 'Invalid block type in query file.').length, 2);
+  assert.equal(traversalDetails.some((detail) => /first step.*attribute "data"/u.test(detail)), true);
+  assert.equal(traversalDetails.some((detail) => /second step.*index/u.test(detail)), true);
+  assert.equal(traversalDetails.some((detail) => /third step.*attribute "state" or "identity"/u.test(detail)), true);
 });

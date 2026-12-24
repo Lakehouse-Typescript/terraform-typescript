@@ -392,6 +392,30 @@ test('concurrent stores preserve other hosts and manual configuration stays inta
   assert.equal(document.credentials['host11.test'].token, 'fixture-11');
 });
 
+test('rejects malformed stored credential files and removes mixed-case hosts', async (t) => {
+  const { directory, load } = await isolatedHome(t);
+  await mkdir(join(directory, '.terraform.d'), { recursive: true });
+  await writeFile(credentialsFilePath(), JSON.stringify({ credentials: { 'EXAMPLE.TEST': { token: 'old-token' } } }));
+  const configuration = await load();
+  await assert.rejects(storeCredential(configuration, 'example.test', '  '), /must have a value/u);
+  assert.equal(await removeStoredCredential(configuration, 'example.test'), true);
+  assert.deepEqual(JSON.parse(await readFile(credentialsFilePath(), 'utf8')).credentials, {});
+
+  for (const contents of ['{', JSON.stringify({ credentials: [] })]) {
+    await writeFile(credentialsFilePath(), contents);
+    await assert.rejects(storeCredential(configuration, 'example.test', 'new-token'), /Unable to read credentials/u);
+  }
+});
+
+test('reports when another process holds the credentials lock', async (t) => {
+  const { directory, load } = await isolatedHome(t);
+  await mkdir(join(directory, '.terraform.d'), { recursive: true });
+  await writeFile(credentialsFilePath() + '.lock', 'held by another process');
+  const configuration = await load();
+  await assert.rejects(storeCredential(configuration, 'example.test', 'fixture-token'), /Could not acquire the credentials file lock/u);
+  await rm(credentialsFilePath() + '.lock', { force: true });
+});
+
 test('credentials helpers receive store, get and forget operations', { skip: process.platform === 'win32' }, async (t) => {
   const { directory, load } = await isolatedHome(t, 'credentials_helper "fixture" {}\n');
   const plugins = join(directory, '.terraform.d', 'plugins');
@@ -409,6 +433,7 @@ test('credentials helpers receive store, get and forget operations', { skip: pro
   ].join('\n') + '\n');
   await chmod(helper, 0o755);
   const configuration = await load();
+  assert.equal(await removeStoredCredential(configuration, 'missing.test'), false);
   await storeCredential(configuration, 'example.test', 'fixture-helper-token');
   assert.equal(await credentialFromHelper(configuration, 'example.test'), 'fixture-helper-token');
   assert.equal(await removeStoredCredential(configuration, 'example.test'), true);

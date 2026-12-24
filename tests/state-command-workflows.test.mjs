@@ -145,6 +145,10 @@ test('state reads list, show, identities, and pull provider state', { skip: proc
     { TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1' }).stderr, /Fixture schema warning/);
   assert.match(run(directory, ['state', 'show', 'example_item.item'], 0, undefined,
     { TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1' }).stderr, /Fixture schema warning detail/);
+  const schemaDiagnosticDefaults = run(directory, ['state', 'show', '-json', 'example_item.item'], 1, undefined,
+    { TF_IDENTITY_FIXTURE_SCHEMA_DIAGNOSTIC_DEFAULTS: '1' });
+  assert.match(JSON.parse(schemaDiagnosticDefaults.stdout).diagnostics[0].detail,
+    /returned an error while loading its schema/);
   const schemaError = run(directory, ['state', 'show', '-json', 'example_item.item'], 1, undefined,
     { TF_IDENTITY_FIXTURE_SCHEMA_ERROR: '1' });
   assert.match(JSON.parse(schemaError.stdout).diagnostics[0].detail, /Fixture schema error/);
@@ -210,6 +214,28 @@ test('state show reports invalid provider state and unavailable provider schemas
   rmSync(join(directory, '.terraform', 'providers'), { recursive: true, force: true });
   const unavailable = run(directory, ['state', 'show', '-json', 'example_item.item'], 1);
   assert.match(JSON.parse(unavailable.stdout).diagnostics[0].detail, /is not installed/);
+});
+
+test('state show reports provider schema warnings and malformed diagnostics', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const directory = fixture(t);
+  const warning = run(directory, ['state', 'show', 'example_item.item'], 0, undefined, {
+    TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1',
+  });
+  assert.match(warning.stderr, /Warning from provider .*Fixture schema warning\.: Fixture schema warning detail\./u);
+  assert.match(warning.stdout, /example_item\.item/u);
+
+  const sparseWarning = run(directory, ['state', 'show', 'example_item.item'], 0, undefined, {
+    TF_IDENTITY_FIXTURE_SCHEMA_SPARSE_WARNING: '1',
+  });
+  assert.match(sparseWarning.stderr, /Warning from provider .*:\s*$/u);
+
+  const defaults = run(directory, ['state', 'show', 'example_item.item'], 1, undefined, {
+    TF_IDENTITY_FIXTURE_SCHEMA_DIAGNOSTIC_DEFAULTS: '1',
+  });
+  assert.match(defaults.stderr, /returned an error while loading its schema/u);
+
 });
 
 test('state show reads typed remote-state outputs without an external provider', {

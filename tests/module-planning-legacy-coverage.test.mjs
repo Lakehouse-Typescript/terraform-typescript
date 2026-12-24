@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { loadConfiguration } from '../dist/config/loader.js';
 import { buildModuleExecutionPlan } from '../dist/modules/planning.js';
+import { createTargetSelection, parseTargetAddress } from '../dist/operations/targeting.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 
 function fixture(t) {
@@ -122,6 +123,37 @@ test('plans child resources, updates module state, then removes an omitted child
   assert.equal(removalPlan.changed, true);
   assert.ok(removalPlan.changes.some((change) => change.address === 'module.child.terraform_data.item'));
   assert.equal(parseStateFile(removalPlan.resulting_state).state?.resources.length, 0);
+});
+
+test('preserves omitted child state while targeting an independent root resource', async (t) => {
+  const { directory, childDirectory } = fixture(t);
+  writeFileSync(join(directory, 'main.tf'), `variable "name" { default = "one" }
+module "child" {
+  source = "./child"
+  name = var.name
+}
+resource "terraform_data" "root" { input = "root" }
+`);
+  const initialInstallation = await installation(directory, childDirectory);
+  const initialPlan = buildModuleExecutionPlan(planOptions(directory, initialInstallation));
+  const savedState = parseStateFile(initialPlan.resulting_state).state;
+  assert.ok(savedState);
+  assert.ok(savedState.resources.some((resource) => resource.module === 'module.child'));
+
+  writeFileSync(join(directory, 'main.tf'), `variable "name" { default = "one" }
+resource "terraform_data" "root" { input = "root" }
+`);
+  const rootOnly = await installation(directory, childDirectory, false);
+  const targetSelection = createTargetSelection(rootOnly.root, [parseTargetAddress('terraform_data.root')], false, savedState);
+  const targeted = buildModuleExecutionPlan({
+    ...planOptions(directory, rootOnly, savedState),
+    targetSelection,
+    cliVariableNames: new Set(['name']),
+    includeExecutionScope: false,
+  });
+
+  assert.equal(targeted.changed, false);
+  assert.ok(parseStateFile(targeted.resulting_state).state?.resources.some((resource) => resource.module === 'module.child'));
 });
 
 test('destroys child resources without evaluating missing module inputs', async (t) => {

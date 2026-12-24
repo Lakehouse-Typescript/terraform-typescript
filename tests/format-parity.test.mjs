@@ -29,6 +29,7 @@ const cases = [
   'a="hi ${ var.x } and ${~ var.y ~}"\n',
   'a="%{ if true }yes%{ else }no%{ endif }"\n',
   'a="x ${{a=1}.a}"\n',
+  'a="result: ${{ a = 1 }}"\n',
   'a=<<-EOF\n   hi ${ var.x }\n  EOF\nb=1\n',
   'locals {\n a=true?{a=1}:{b=2}\n}\n',
   'locals {\n a=(1+\n 2)\n}\n',
@@ -96,6 +97,21 @@ test('keeps indentation when a nested expression closes one level at a time', ()
 
   assert.deepEqual(result.diagnostics, []);
   assert.equal(result.formatted, 'locals {\n  nested = { child = { key = "value"\n    }\n  }\n}\n');
+});
+
+test('escapes special labels and preserves heredoc line-ending variants', () => {
+  const labels = formatHcl('resource "thing" "quote\\" slash\\\\ line\\n carriage\\r tab\\t control\\u0001" {}');
+  assert.deepEqual(labels.diagnostics, []);
+  assert.match(labels.formatted, /quote\\" slash\\\\ line\\n carriage\\r tab\\t control\\u0001/u);
+
+  const crlf = formatHcl('value = <<EOF\r\n  first\r\nEOF\r\n');
+  assert.deepEqual(crlf.diagnostics, []);
+  assert.match(crlf.formatted, /<<EOF\r\n/u);
+  const withoutEnding = formatHcl('value = <<EOF\n  first\nEOF');
+  assert.deepEqual(withoutEnding.diagnostics, []);
+  assert.equal(withoutEnding.formatted.endsWith('\n'), false);
+  const invalidTemplate = formatHcl('value = "${');
+  assert.ok(invalidTemplate.diagnostics.some((diagnostic) => /Unterminated template sequence/u.test(diagnostic.summary)));
 });
 
 test('matches Terraform formatting', { skip: !reference }, () => {

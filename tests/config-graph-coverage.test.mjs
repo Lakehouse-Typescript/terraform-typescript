@@ -66,6 +66,11 @@ resource "example_item" "expression" {
     for_each = var.names
     content { host = default_iterator.value }
   }
+  dynamic "named_iterator" {
+    for_each = var.mapping
+    iterator = entry
+    content { host = entry.value }
+  }
 }
 data "example_item" "lookup" { name = "lookup" }
 ephemeral "example_token" "lease" { seed = data.example_item.lookup.id }
@@ -83,6 +88,10 @@ resource "terraform_data" "empty" {
 resource "terraform_data" "empty_consumer" {
   input = terraform_data.empty[0].output
 }
+resource "terraform_data" "mapped" {
+  for_each = { west = "west" }
+  input = each.value
+}
 resource "_item" "no_provider" { input = "test" }
 module "child" {
   source = "./not-installed"
@@ -94,6 +103,10 @@ module "child" {
     (1 + 2) = example.west
     other[0] = example
   }
+}
+module "named" {
+  source = "./not-installed"
+  for_each = { west = "west" }
 }
 check "ready" {
   assert {
@@ -128,6 +141,8 @@ unrecognized_attribute = "value"
 
   assert.ok(graph.nodes.has('example_item.dynamic'));
   assert.ok(graph.nodes.has('module.child'));
+  assert.ok(graph.nodes.has('module.named["west"]'));
+  assert.ok(graph.nodes.has('terraform_data.mapped["west"]'));
   assert.ok([...graph.nodes.values()].some((node) => node.kind === 'terraform'));
   assert.ok([...graph.nodes.values()].some((node) => node.kind === 'check'));
   assert.ok([...graph.nodes.values()].some((node) => node.kind === 'removed'));

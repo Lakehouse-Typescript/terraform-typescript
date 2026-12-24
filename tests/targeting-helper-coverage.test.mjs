@@ -188,6 +188,29 @@ module "child" {
   assert.equal(keyed.allows(undefined, 'resource', 'example_item', 'source', { kind: 'number', value: 1 }), false);
 });
 
+test('selects whole-module outputs only when every referenced member is targeted', () => {
+  const child = moduleNode(`resource "terraform_data" "item" { input = "ready" }
+output "result" { value = terraform_data.item.id }`, {
+    address: 'module.child', name: 'child',
+  });
+  const root = moduleNode(`module "child" { source = "./child" }
+resource "terraform_data" "root" { input = "root" }
+output "whole" { value = module.child }
+output "mixed" { value = [module.child, terraform_data.root.id] }`, { children: [child] });
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+
+  const childSelection = createTargetSelection(root, [parseTargetAddress('module.child.terraform_data.item')], false, state);
+  assert.equal(childSelection.allowsBlock(undefined, 'output', 'whole'), true);
+  assert.equal(childSelection.allowsBlock(undefined, 'output', 'mixed'), false);
+  assert.equal(childSelection.allowsAddress('module.child.terraform_data.item'), true);
+
+  const wholeModule = createTargetSelection(root, [parseTargetAddress('module.child')], false, state);
+  assert.equal(wholeModule.allowsAddress('module.child.terraform_data.item'), true);
+  assert.equal(wholeModule.allowsModule('module.child'), true);
+  assert.equal(wholeModule.allowsModule('module.other'), false);
+});
+
 test('selects nested module instances and skips invalid state addresses', () => {
   const grandchild = moduleNode('resource "terraform_data" "item" { input = "ready" }', {
     address: 'module.child.module.grandchild',

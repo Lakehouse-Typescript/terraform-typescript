@@ -191,7 +191,7 @@ export function buildModuleExecutionPlan(options: ModuleExecutionPlanOptions): E
   };
 
   planNode(options.installation.root, options.variables ?? new Map(), true);
-  if (!rootPlan) throw new Error('The root module did not produce an execution plan.');
+  const rootPlanResult = rootPlan!;
 
   for (const resource of currentState.resources) {
     if (resource.module && options.targetSelection && !options.targetSelection.allowsModule(resource.module)) continue;
@@ -231,13 +231,13 @@ export function buildModuleExecutionPlan(options: ModuleExecutionPlanOptions): E
   }
 
   return {
-    ...rootPlan,
+    ...rootPlanResult,
     prior_serial: originalState.serial.toString(),
     prior_lineage: originalState.lineage,
     changes: changes.sort((left, right) => left.address.localeCompare(right.address)),
     ...(noOpAddresses.length ? { no_op_addresses: noOpAddresses.sort() } : {}),
-    changed: childChanged || rootPlan.changed,
-    resulting_state: currentState === originalState ? rootPlan.resulting_state : renderState(currentState),
+    changed: childChanged || rootPlanResult.changed,
+    resulting_state: currentState === originalState ? rootPlanResult.resulting_state : renderState(currentState),
     ...(ephemeralValuesPresent ? { ephemeral_values_present: true } : {}),
   };
 }
@@ -482,12 +482,13 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
           childOperationAddresses.set(child.name, []);
           continue;
         }
-        if (!child.callBlock) throw new Error(`Module ${JSON.stringify(child.address)} has no calling module block.`);
+        const callBlock = child.callBlock;
+        if (!callBlock) throw new Error(`Module ${JSON.stringify(child.address)} has no calling module block.`);
         const wholeOverride = !options.destroy && findTestOverride(options.testOverrides, 'module', childAddress);
         const { bindings: childBindings, blocks: providerBlocks } = wholeOverride
           ? { bindings: new Map<string, ProviderConfigurationBinding>(), blocks: [] as readonly Block[] }
           : providersForChild(child);
-        const values = await planReferences([child.callBlock, ...providerBlocks]);
+        const values = await planReferences([callBlock, ...providerBlocks]);
         refreshProviderScope(ephemeralValues, values);
         const parentLocals = resolveLocalsAvailable(
           localExpressions,
@@ -498,9 +499,9 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
         );
         const parentScope = parentScopeFor(ephemeralValues, values, parentLocals);
         assertModuleCallFeaturesSupported(child);
-        const expanded = expandBlockInstances(child.callBlock, parentScope);
+        const expanded = expandBlockInstances(callBlock, parentScope);
         if (!expanded.length) recordEmptyModuleConditions(child, childAddress);
-        const eachMode = moduleBlockEachMode(child.callBlock);
+        const eachMode = moduleBlockEachMode(callBlock);
         const childOutputs: Array<{ key?: InstanceKey; value: TerraformValue }> = [];
         const childAddresses: string[] = [];
         for (const entry of expanded) {
@@ -512,8 +513,8 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
           const instance = instantiateModuleNode(child, node.address, entry.key, entry.eachMode);
           const childModuleAddress = terraformModuleAddress(instance.address);
           if (options.targetSelection && !options.targetSelection.allowsModule(childModuleAddress)) {
-            const values = storedOutputs && child.callBlock
-              ? await storedOutputs(instance, evaluateModuleInputs(child.callBlock, instance, entry.scope)) : undefined;
+            const values = storedOutputs
+              ? await storedOutputs(instance, evaluateModuleInputs(callBlock, instance, entry.scope)) : undefined;
             childOutputs.push({ ...(entry.key ? { key: entry.key } : {}), value: values ? objectValue(values) : unknownValue(dynamicType) });
             continue;
           }
@@ -544,11 +545,11 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
             });
             continue;
           }
-          const childInputs = evaluateModuleInputs(child.callBlock, instance, entry.scope);
+          const childInputs = evaluateModuleInputs(callBlock, instance, entry.scope);
           const childResult = await planNode(instance, childInputs, false, childBindings);
           childOutputDependenciesByModuleAddress.set(childModuleAddress, childResult.operationAddresses);
           const moduleDependencies = moduleOperationDependencies(
-            child.callBlock,
+            callBlock,
             localExpressions,
             childOperationAddresses,
             moduleAddress,
@@ -580,7 +581,7 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
             conditionOperations[index] = { ...operation, dependencies: uniqueStrings([...operation.dependencies, ...moduleDependencies]) };
           }
           childCallRanges.push({
-            block: child.callBlock,
+            block: callBlock,
             providerBlocks,
             scope: entry.scope,
             module_address: childModuleAddress,
@@ -824,7 +825,7 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
   });
 
   await planNode(options.installation.root, options.variables ?? new Map(), true, new Map());
-  if (!rootPlan) throw new Error('The root module did not produce a provider execution plan.');
+  const rootPlanResult = rootPlan!;
 
   const stateModuleAddresses = new Set(currentState.resources.flatMap((resource) =>
     resource.module && (resource.mode === 'managed' || resource.mode === 'data') ? [resource.module] : []));
@@ -899,13 +900,13 @@ async function buildProviderModuleExecutionPlanInRuntime(options: ModuleExecutio
   validateOperationDependencyGraph(configuredProviderOperations, configuredProviderDataOperations, terraformDataOperations, configuredProviderEphemeralOperations);
 
   return {
-    ...rootPlan,
+    ...rootPlanResult,
     prior_serial: originalState.serial.toString(),
     prior_lineage: originalState.lineage,
     changes: changes.sort((left, right) => left.address.localeCompare(right.address)),
     ...(noOpAddresses.length ? { no_op_addresses: noOpAddresses.sort() } : {}),
     ...(dataReads.length > 0 ? { data_reads: uniqueStrings(dataReads).sort() } : {}),
-    changed: childChanged || rootPlan.changed || !options.refreshOnly && providerMovedAddresses.some((move) => stateAddressDetails(move.to).mode === 'managed')
+    changed: childChanged || rootPlanResult.changed || !options.refreshOnly && providerMovedAddresses.some((move) => stateAddressDetails(move.to).mode === 'managed')
       || !!options.refreshOnly && providerOperations.some((operation) => operation.refresh_only && !operation.binding_only)
       || terraformDataOperations.length > 0,
     provider_operations: configuredProviderOperations,
