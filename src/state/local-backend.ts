@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { copyFile, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Block, Body } from '../hcl/ast.js';
@@ -335,13 +336,16 @@ export async function acquireLocalStateLock(
   filename: string,
   timeoutMs = 0,
   operation = 'state rm',
+  signal?: AbortSignal,
 ): Promise<() => Promise<void>> {
+  signal?.throwIfAborted();
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('State lock timeout must be a non-negative duration.');
   const lockFilename = `${filename}.lock`;
   const lockId = randomUUID();
   const startedAt = Date.now();
   await mkdir(dirname(filename), { recursive: true });
   while (true) {
+    signal?.throwIfAborted();
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(lockFilename, 'wx', 0o600);
@@ -350,12 +354,20 @@ export async function acquireLocalStateLock(
       if (Date.now() - startedAt >= timeoutMs) {
         throw new Error(`State is locked by another operation at ${JSON.stringify(lockFilename)}.`);
       }
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, Math.min(50, Math.max(1, timeoutMs - (Date.now() - startedAt)))));
+      const remaining = timeoutMs - (Date.now() - startedAt);
+      try {
+        await sleep(Math.min(50, Math.max(1, remaining)), undefined, { signal });
+      } catch (cause) {
+        signal?.throwIfAborted();
+        throw cause;
+      }
       continue;
     }
     try {
+      signal?.throwIfAborted();
       await handle.writeFile(JSON.stringify({ ID: lockId, Operation: operation, Path: filename, Created: new Date().toISOString() }));
       await handle.close();
+      signal?.throwIfAborted();
     } catch (error) {
       await handle.close().catch(() => undefined);
       await unlink(lockFilename).catch(() => undefined);

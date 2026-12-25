@@ -517,3 +517,19 @@ test('acquires local state locks with timeout and ownership checks', async (t) =
   await assert.rejects(releaseMalformed, SyntaxError);
   rmSync(lockFilename);
 });
+
+test('canceling a lock waiter preserves the current owner', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'state-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const filename = join(root, 'state');
+  const controller = new AbortController();
+  const release = await acquireLocalStateLock(filename, 0, 'owner', controller.signal);
+  const reason = new Error('stop waiting');
+  const waiting = acquireLocalStateLock(filename, 10_000, 'waiter', controller.signal);
+  setTimeout(() => controller.abort(reason), 20);
+  await assert.rejects(waiting, (error) => error === reason);
+  await assert.rejects(acquireLocalStateLock(filename), /locked by another/);
+  await release();
+  await assert.rejects(acquireLocalStateLock(filename, 0, 'next', controller.signal), (error) => error === reason);
+  await (await acquireLocalStateLock(filename))();
+});

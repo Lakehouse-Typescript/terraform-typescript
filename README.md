@@ -50,6 +50,24 @@ result to the local state file.
 Cloud state backends load their SDKs when used. See [State backend SDKs](docs/backend-sdks.md)
 for the packages to install for each backend.
 
+## Bound a local state lock wait
+
+```js
+import { acquireLocalStateLock } from "terraform-typescript";
+
+const release = await acquireLocalStateLock("terraform.tfstate", 5000, "refresh", AbortSignal.timeout(2000));
+try {
+  // This caller owns the lock while it updates the state.
+} finally {
+  await release();
+}
+```
+
+A zero timeout tries once. On contention the timeout reports the lock path,
+while cancellation rejects with the signal reason. Only the successful
+caller receives the release function. After acquisition, that caller keeps
+ownership until release, even if its waiting signal expires.
+
 ## Development
 
 ```sh
