@@ -4,10 +4,17 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, symlinkSync } from 'node:fs';
 import { arch, platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { writeZipArchive } from '../dist/files/zip-write.js';
-import { installProviderRequirements, installedPackageMatchesLock, lockProviderRequirements, mirrorProviderRequirements } from '../dist/providers/registry.js';
+import {
+  installProviderRequirements,
+  installStagedPlatform,
+  installedPackageMatchesLock,
+  lockProviderRequirements,
+  mirrorProviderRequirements,
+  providerCachePackageDirectory,
+} from '../dist/providers/registry.js';
 
 const os = platform() === 'win32' ? 'windows' : platform();
 const architecture = arch() === 'x64' ? 'amd64' : arch() === 'ia32' ? '386' : arch();
@@ -488,4 +495,33 @@ test('rejects provider package symlinks that cannot be hashed', async (t) => {
     { source, version: '1.2.0', executable },
     { source, version: '1.2.0', hashes: ['h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='] },
   ), /unsupported filesystem entry/);
+});
+
+test('finds usable cache packages and rolls back failed staged provider replacements', async (t) => {
+  const { directory } = fixture(t);
+  assert.equal(await providerCachePackageDirectory(directory, 'invalid', '1.2.0', target), undefined);
+  assert.equal(await providerCachePackageDirectory(directory, source, '1.2.0', target), undefined);
+
+  const cachePackage = join(directory, ...source.split('/'), '1.2.0', `${os}_${architecture}`);
+  mkdirSync(cachePackage, { recursive: true });
+  assert.equal(await providerCachePackageDirectory(directory, source, '1.2.0', target), undefined);
+  const executable = join(cachePackage, providerExecutable);
+  writeFileSync(executable, 'cached provider');
+  assert.equal(await providerCachePackageDirectory(directory, source, '1.2.0', target), cachePackage);
+
+  const providerRoot = join(directory, 'installed', ...source.split('/'));
+  const platformDirectory = `${os}_${architecture}`;
+  const targetDirectory = join(providerRoot, '1.2.0', platformDirectory);
+  mkdirSync(targetDirectory, { recursive: true });
+  writeFileSync(join(targetDirectory, 'version.txt'), 'old');
+  const staged = join(directory, 'staged');
+  mkdirSync(staged);
+  writeFileSync(join(staged, 'version.txt'), 'new');
+  await installStagedPlatform(staged, providerRoot, '1.2.0', platformDirectory);
+  assert.equal(readFileSync(join(targetDirectory, 'version.txt'), 'utf8'), 'new');
+
+  writeFileSync(join(targetDirectory, 'version.txt'), 'kept');
+  await assert.rejects(installStagedPlatform(join(directory, 'missing-stage'), providerRoot, '1.2.0', platformDirectory),
+    (error) => error.code === 'ENOENT');
+  assert.equal(readFileSync(join(targetDirectory, 'version.txt'), 'utf8'), 'kept');
 });

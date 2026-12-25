@@ -83,7 +83,6 @@ interface StateShowOptions {
   readonly address?: string;
   readonly statePath?: string;
   readonly json: boolean;
-  readonly help: boolean;
 }
 
 interface StateShowModuleJson {
@@ -100,10 +99,6 @@ async function stateShowCommand(
   try {
     const showOptions = parseStateShowOptions(args);
     options = showOptions;
-    if (showOptions.help) {
-      process.stdout.write(stateShowHelp());
-      return 0;
-    }
     if (!showOptions.address) throw new Error('Usage: terraform-ts state show [options] ADDRESS');
     const location = showOptions.statePath === undefined
       ? localStateLocation(rootDirectory, configuration, await currentWorkspace(rootDirectory))
@@ -243,15 +238,12 @@ function stateShowTypedValue(
 function parseStateShowOptions(args: readonly string[]): StateShowOptions {
   let statePath: string | undefined;
   let json = false;
-  let help = false;
   const addresses: string[] = [];
   let parseOptions = true;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index]!;
     if (parseOptions && argument === '--') {
       parseOptions = false;
-    } else if (parseOptions && (argument === '-help' || argument === '--help')) {
-      help = true;
     } else if (parseOptions && argument === '-json') {
       json = true;
     } else if (parseOptions && argument.startsWith('-json=')) {
@@ -279,7 +271,6 @@ function parseStateShowOptions(args: readonly string[]): StateShowOptions {
     ...(addresses[0] ? { address: addresses[0] } : {}),
     ...(statePath === undefined ? {} : { statePath }),
     json,
-    help,
   };
 }
 

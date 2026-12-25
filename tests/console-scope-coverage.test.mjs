@@ -23,6 +23,9 @@ resource "terraform_data" "counted" {
 }
 resource "terraform_data" "deposed" { input = "not-current" }
 resource "terraform_data" "empty" { count = 0 input = "unused" }
+resource "terraform_data" "numeric_inferred" {}
+resource "terraform_data" "string_inferred" {}
+resource "terraform_data" "unsafe_index" {}
 data "terraform_remote_state" "saved" { backend = "local" config = {} }
 module "child" {
   source = "./child"
@@ -78,6 +81,21 @@ output "label" { value = var.name }
         instances: [{ schema_version: 0, deposed: 'old', attributes: { id: 'old', input: 'old', output: 'old' }, dependencies: [] }],
       },
       {
+        mode: 'managed', type: 'terraform_data', name: 'numeric_inferred',
+        provider: 'provider["terraform.io/builtin/terraform"]',
+        instances: [{ schema_version: 0, index_key: 2, attributes: { id: 'two', input: 'two', output: 'two' }, dependencies: [] }],
+      },
+      {
+        mode: 'managed', type: 'terraform_data', name: 'string_inferred',
+        provider: 'provider["terraform.io/builtin/terraform"]',
+        instances: [{ schema_version: 0, index_key: 'east', attributes: { id: 'east', input: 'east', output: 'east' }, dependencies: [] }],
+      },
+      {
+        mode: 'managed', type: 'terraform_data', name: 'unsafe_index',
+        provider: 'provider["terraform.io/builtin/terraform"]',
+        instances: [{ schema_version: 0, index_key: 9007199254740992, attributes: { id: 'unsafe', input: 'unsafe', output: 'unsafe' }, dependencies: [] }],
+      },
+      {
         mode: 'data', type: 'terraform_remote_state', name: 'saved',
         provider: 'provider["terraform.io/builtin/terraform"]',
         instances: [{ schema_version: 0, attributes: {
@@ -102,6 +120,9 @@ output "label" { value = var.name }
   assert.equal(rootScope.terraform_data.value.get('counted').type.kind, 'tuple');
   assert.equal(rootScope.terraform_data.value.get('deposed').value.get('output').state, 'unknown');
   assert.equal(rootScope.terraform_data.value.get('empty').state, 'unknown');
+  assert.equal(rootScope.terraform_data.value.get('numeric_inferred').type.kind, 'tuple');
+  assert.equal(rootScope.terraform_data.value.get('string_inferred').type.kind, 'object');
+  assert.equal(rootScope.terraform_data.value.get('unsafe_index').type.kind, 'object');
   assert.equal(rootScope.data.value.get('terraform_remote_state').value.get('saved').value.get('workspace').value, 'default');
   assert.equal(rootScope.module.value.get('child').type.kind, 'object');
   assert.equal(scopes.has('module.unused'), false);

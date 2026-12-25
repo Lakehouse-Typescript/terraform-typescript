@@ -150,6 +150,7 @@ test('handles provider action stream completion, invalid events and errors', { s
   assert.deepEqual(await connection.invokeAction('example_run', dynamic({ mode: 'progress-empty' })), [
     { severity: 'WARNING', summary: 'Action completed.', detail: '', attribute: null },
   ]);
+  assert.deepEqual(await connection.invokeAction('example_run', dynamic({ mode: 'completion-no-diagnostics' })), []);
   await assert.rejects(connection.invokeAction('example_run', dynamic({ mode: 'empty' })),
     /ended the action stream without a completion event/);
   await assert.rejects(connection.invokeAction('example_run', dynamic({ mode: 'after-complete' })),
@@ -168,6 +169,7 @@ test('handles list resource result limits, diagnostics and stream failures', { s
   assert.equal(limited.length, 3);
   const warningOnly = await connection.listResource({ config: dynamic({ mode: 'warning-empty' }) }, 3n);
   assert.equal(warningOnly.length, 1);
+  assert.equal((await connection.listResource({ config: dynamic({ mode: 'no-diagnostic' }) }, 3n)).length, 1);
   const error = await connection.listResource({ config: dynamic({ mode: 'error' }) }, 3n);
   assert.equal(error.length, 1);
   assert.deepEqual(await connection.listResource({ config: dynamic({ mode: 'normal' }) }, 0n), []);

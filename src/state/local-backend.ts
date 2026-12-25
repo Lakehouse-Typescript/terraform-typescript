@@ -306,7 +306,7 @@ export async function writeLocalState(
   }
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, `${source.trim()}\n`, { encoding: 'utf8', flag: 'wx' });
+    await writeFile(temporary, `${source.trim()}\n`, { encoding: 'utf8', flag: 'wx', flush: true });
     await rename(temporary, filename);
   } catch (error) {
     try {
@@ -316,6 +316,18 @@ export async function writeLocalState(
       // The temporary file can already be gone after a failed rename.
     }
     throw error;
+  }
+  // Persist the directory entry after publishing the flushed state file.
+  if (process.platform !== 'win32') {
+    const directory = await open(dirname(filename), 'r');
+    try {
+      await directory.sync();
+    } catch (error) {
+      // Some filesystems do not implement fsync for directories.
+      if (!['EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    } finally {
+      await directory.close();
+    }
   }
 }
 

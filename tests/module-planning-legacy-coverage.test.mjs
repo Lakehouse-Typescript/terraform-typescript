@@ -205,6 +205,37 @@ test('requires provider-backed cleanup when removing a module with provider reso
     /Removing module state for module\.child requires provider-backed module cleanup support/u);
 });
 
+test('plans counted child outputs and preserves removed child state during refresh-only planning', async (t) => {
+  const { directory, childDirectory } = fixture(t);
+  writeFileSync(join(directory, 'main.tf'), `module "child" {
+  source = "./child"
+  count = 2
+  name = "counted"
+}
+output "selected" { value = module.child[0].name }
+`);
+  const countedInstallation = await installation(directory, childDirectory);
+  const countedPlan = buildModuleExecutionPlan(planOptions(directory, countedInstallation));
+
+  assert.equal(countedPlan.changes.filter((change) => change.action === 'create').length, 2);
+  assert.equal(countedPlan.planned_outputs?.length, 1);
+  assert.equal(countedPlan.planned_outputs?.[0]?.name, 'selected');
+  const countedState = parseStateFile(countedPlan.resulting_state).state;
+  assert.ok(countedState);
+  assert.equal(countedState.resources.filter((resource) => resource.module?.startsWith('module.child[')).length, 2);
+
+  writeFileSync(join(directory, 'main.tf'), 'output "region" { value = "west" }\n');
+  const rootOnly = await installation(directory, childDirectory, false);
+  const refreshOnlyPlan = buildModuleExecutionPlan({
+    ...planOptions(directory, rootOnly, countedState),
+    refreshOnly: true,
+  });
+  const refreshedState = parseStateFile(refreshOnlyPlan.resulting_state).state;
+  assert.ok(refreshedState);
+  assert.ok(refreshedState.resources.some((resource) => resource.module?.startsWith('module.child[')));
+  assert.equal(refreshOnlyPlan.changes.some((change) => change.address.startsWith('module.child.')), false);
+});
+
 test('rejects child module inputs that depend on parent resources', async (t) => {
   const { directory, childDirectory } = fixture(t);
   writeFileSync(join(directory, 'main.tf'), [
@@ -260,4 +291,21 @@ module "child" {
       /Module inputs that depend on resources in the parent module require graph-aware module planning/,
     );
   }
+});
+
+test('allows repeated references to a safe local in a child module input', async (t) => {
+  const { directory, childDirectory } = fixture(t);
+  writeFileSync(join(directory, 'main.tf'), `locals {
+  base = "root"
+  name = "${'${local.base}'}-${'${local.base}'}"
+}
+module "child" {
+  source = "./child"
+  name = local.name
+}
+`);
+  const moduleInstallation = await installation(directory, childDirectory);
+  const plan = buildModuleExecutionPlan(planOptions(directory, moduleInstallation));
+
+  assert.ok(plan.changes.some((change) => change.address === 'module.child.terraform_data.item' && change.action === 'create'));
 });

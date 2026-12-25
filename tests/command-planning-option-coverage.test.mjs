@@ -252,6 +252,23 @@ test('returns failures when configuration or state loading prevents plan creatio
   }
 });
 
+test('show and output report configuration and state loading failures', (t) => {
+  const invalidConfiguration = configuredCommand(t, 'variable "broken" {\n');
+  for (const commandName of ['show', 'output']) {
+    const result = invalidConfiguration.run([commandName]);
+    assert.equal(result.status, 1, `${commandName}: ${result.output}`);
+    assert.match(result.output, /Expected closing brace to end the block/u, commandName);
+  }
+
+  const invalidState = configuredCommand(t, 'terraform {}\n');
+  writeFileSync(join(invalidState.directory, 'terraform.tfstate'), 'invalid state');
+  for (const commandName of ['show', 'output']) {
+    const result = invalidState.run([commandName]);
+    assert.equal(result.status, 1, `${commandName}: ${result.output}`);
+    assert.match(result.output, /JSON|state|invalid/u, commandName);
+  }
+});
+
 test('checks saved plan modes, refresh settings, and current state before apply', async (t) => {
   const { directory, run } = configuredCommand(t, 'resource "terraform_data" "item" { input = "ready" }\n');
   const planned = run(['plan', '-out=saved']);
@@ -456,4 +473,21 @@ test('reports plan path conflicts, positional arguments, and detailed exit codes
   const detailedExitCode = run(['plan', '-detailed-exitcode']);
   assert.equal(detailedExitCode.status, 2, detailedExitCode.output);
   assert.match(detailedExitCode.output, /Plan: 1 to add/);
+});
+
+test('reports JSON diagnostics for saved plans with invalid configuration and malformed plan files', (t) => {
+  const project = configuredCommand(t, 'terraform {}\n');
+  const saved = project.run(['plan', '-out=saved']);
+  assert.equal(saved.status, 0, saved.output);
+
+  writeFileSync(join(project.directory, 'main.tf'), 'variable "broken" {\n');
+  const apply = project.run(['apply', '-auto-approve', '-json', 'saved']);
+  assert.equal(apply.status, 1, apply.output);
+  assert.match(apply.output, /Expected closing brace to end the block/u);
+
+  writeFileSync(join(project.directory, 'main.tf'), 'terraform {}\n');
+  writeFileSync(join(project.directory, 'malformed'), '{');
+  const shown = project.run(['show', '-json', 'malformed']);
+  assert.equal(shown.status, 1, shown.output);
+  assert.match(shown.output, /Expected '\}' to close JSON object/u);
 });

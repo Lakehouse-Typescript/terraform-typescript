@@ -947,7 +947,9 @@ function renderTemplateNodes(
     if (node.kind === 'literal') {
       let text = node.text;
       if (state.trimLeading) {
-        text = trimTemplateWhitespaceStart(text);
+        text = expression.kind === 'literal' && expression.quotedTemplate !== undefined
+          ? text.replace(/^\p{White_Space}+/u, '')
+          : trimTemplateWhitespaceStart(text);
         state.trimLeading = false;
       }
       if (text) state.chunks.push({ kind: 'literal', text });
@@ -1055,7 +1057,8 @@ function trimLastTemplateChunk(chunks: TemplateChunk[]): void {
 }
 
 function trimTemplateWhitespaceStart(value: string): string {
-  return value.replace(/^\p{White_Space}+/u, '');
+  // HCL splits unquoted template text into tokens at each newline.
+  return value.replace(/^[^\S\n]*\n?/u, '');
 }
 
 function trimTemplateWhitespaceEnd(value: string): string {

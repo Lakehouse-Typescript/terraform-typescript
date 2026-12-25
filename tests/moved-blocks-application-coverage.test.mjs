@@ -6,6 +6,8 @@ import {
   applyMovedBlocks,
   applyModuleMovedBlocks,
   collectModuleStateMigrations,
+  compactMovedAddresses,
+  declaredResourceMoves,
   validateTargetedModuleMoves,
   validateTargetedStateMoves,
   validateMovedBlocks,
@@ -184,4 +186,194 @@ moved {
   to = module.new
 }
 `), 'module.child'), []);
+});
+
+test('compacts move chains, preserves duplicate declarations, and handles empty move targets', () => {
+  assert.deepEqual(compactMovedAddresses([]), []);
+  assert.deepEqual(compactMovedAddresses([
+    { from: 'terraform_data.first', to: 'terraform_data.middle' },
+    { from: 'terraform_data.middle', to: 'terraform_data.last' },
+  ]), [{ from: 'terraform_data.first', to: 'terraform_data.last' }]);
+  assert.deepEqual(compactMovedAddresses([
+    { from: 'terraform_data.first', to: 'terraform_data.last' },
+    { from: 'terraform_data.first', to: 'terraform_data.last' },
+  ]), [{ from: 'terraform_data.first', to: 'terraform_data.last' }]);
+  assert.throws(() => compactMovedAddresses([
+    { from: 'terraform_data.first', to: 'terraform_data.last' },
+    { from: 'terraform_data.first', to: 'terraform_data.other' },
+  ]), /source .* specified more than once/u);
+  assert.throws(() => compactMovedAddresses([
+    { from: 'terraform_data.first', to: 'terraform_data.last' },
+    { from: 'terraform_data.other', to: 'terraform_data.last' },
+  ]), /destination .* specified more than once/u);
+  assert.throws(() => compactMovedAddresses([
+    { from: 'terraform_data.first', to: 'terraform_data.second' },
+    { from: 'terraform_data.second', to: 'terraform_data.first' },
+  ]), /contain a cycle/u);
+
+  const moduleMove = configuration(`
+moved {
+  from = module.old
+  to = module.new
+}
+`);
+  assert.deepEqual(declaredResourceMoves(moduleMove), []);
+  assert.deepEqual(applyMovedBlocks(moduleMove, state([])).addresses, []);
+  const noStateMove = applyModuleMovedBlocks(moduleMove, state([]));
+  assert.deepEqual(noStateMove.addresses, []);
+  assert.equal(noStateMove.source, undefined);
+
+  const pairedMoves = configuration(`
+moved {
+  from = module.old
+  to = module.new
+}
+moved {
+  from = module.other.terraform_data.old
+  to = module.other.terraform_data.new
+}
+`);
+  assert.deepEqual(applyMovedBlocks(pairedMoves, state([])).addresses, []);
+});
+
+test('parses literal moved resource indexes and rejects computed or splat addresses', () => {
+  const indexed = declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[0]
+  to = terraform_data.new["east"]
+}
+`));
+  assert.equal(indexed.length, 2);
+  assert.deepEqual(indexed.map((target) => target.key?.value), [0, 'east']);
+
+  assert.equal(declaredResourceMoves(configuration(`
+moved {
+  from = (terraform_data.old)
+  to = terraform_data.new
+}
+`)).length, 2);
+
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[count.index]
+  to = terraform_data.new
+}
+`)), /indexes must be literal/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[1.5]
+  to = terraform_data.new
+}
+`)), /whole numbers/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[9007199254740992]
+  to = terraform_data.new
+}
+`)), /outside the supported range/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[-1]
+  to = terraform_data.new
+}
+`)), /literal strings or whole numbers/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[true]
+  to = terraform_data.new
+}
+`)), /literal strings or whole numbers/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = terraform_data.old[*]
+  to = terraform_data.new
+}
+`)), /Splat expressions are not valid/u);
+  assert.throws(() => declaredResourceMoves(configuration(`
+moved {
+  from = ephemeral.example_token.session
+  to = terraform_data.new
+}
+`)), /Ephemeral resources cannot be moved/u);
+});
+
+test('applies moved blocks from a child module scope', () => {
+  const resourceMove = configuration(`
+moved {
+  from = terraform_data.old
+  to = terraform_data.new
+}
+`);
+  assert.equal(declaredResourceMoves(resourceMove, 'module.parent').length, 2);
+
+  const moduleMove = configuration(`
+moved {
+  from = module.old
+  to = module.new
+}
+`);
+  const result = applyModuleMovedBlocks(moduleMove, state([
+    resource('item', { module: 'module.parent.module.old' }),
+  ]), 'module.parent');
+  assert.deepEqual(result.addresses, [{
+    from: 'module.parent.module.old.terraform_data.item',
+    to: 'module.parent.module.new.terraform_data.item',
+  }]);
+});
+
+test('applies implied count moves to child data-source instances', () => {
+  const configurationWithCount = configuration(`
+data "example_lookup" "item" {
+  count = 1
+}
+`);
+  const current = state([{
+    mode: 'data',
+    type: 'example_lookup',
+    name: 'item',
+    module: 'module.child',
+    provider: 'provider["registry.terraform.io/example/example"]',
+    instances: [{ schema_version: 0, attributes: { id: 'saved' }, dependencies: [] }],
+  }]);
+  const moved = applyImpliedCountMoves(configurationWithCount, current, current, 'module.child');
+  assert.deepEqual(moved.addresses, [{
+    from: 'module.child.data.example_lookup.item',
+    to: 'module.child.data.example_lookup.item[0]',
+  }]);
+  assert.equal(moved.state.resources[0].instances[0].indexKey?.kind, 'number');
+  assert.equal(moved.state.resources[0].instances[0].indexKey?.raw, '0');
+});
+
+test('validates moved block address kinds and declared source instances', () => {
+  assert.throws(() => validateMovedBlocks(configuration(`
+moved {
+  from = module.old
+  to = terraform_data.new
+}
+`)), /must match two module addresses or two resource addresses/u);
+
+  assert.throws(() => validateMovedBlocks(configuration(`
+resource "terraform_data" "old" { input = "still configured" }
+moved {
+  from = terraform_data.old
+  to = terraform_data.new
+}
+`)), /is still declared in the configuration/u);
+
+  assert.doesNotThrow(() => validateMovedBlocks(configuration(`
+resource "terraform_data" "old" {
+  count = 1
+  input = "still configured"
+}
+moved {
+  from = terraform_data.old
+  to = terraform_data.new[0]
+}
+`)));
+
+  assert.throws(() => validateMovedBlocks(configuration(`
+moved {
+  from = terraform_data.old
+}
+`)), /requires the "to" argument/u);
 });

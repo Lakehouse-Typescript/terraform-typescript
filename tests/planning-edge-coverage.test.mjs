@@ -7,13 +7,18 @@ import {
   expandBlockInstances,
   renderPlan,
   applySavedPlan,
+  conditionScopeMetadata,
+  importTerraformDataState,
+  makeConditionOnlyOperation,
   applyTerraformDataCreatesToState,
   applyTerraformDataOperationToState,
   parseSavedPlan,
   parseVariableOverride,
   planVariableMetadata,
   outputsEqual,
+  providerEphemeralAddress,
   resolveLocals,
+  terraformDataAddress,
   evaluateOutputs,
   terraformDataResourceValues,
   validateOperationDependencyGraph,
@@ -37,8 +42,9 @@ import {
   tupleValue,
   unknownValue,
   withEphemeral,
+  withSensitive,
 } from '../dist/runtime/value.js';
-import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
+import { decodeDynamicValue, encodeDynamicValue } from '../dist/providers/dynamic-value.js';
 import { emptyStateSource, parseStateFile } from '../dist/state/statefile.js';
 import { terraformDataType } from '../dist/state/terraform-data.js';
 
@@ -89,6 +95,12 @@ test('validates variable override names and assignment boundaries', () => {
 }`), new Map(), false, new Set(), undefined, undefined, () => { validated = true; }, () => false);
   assert.equal(skippedValidation.get('value').value, 'ready');
   assert.equal(validated, false);
+
+  const nonliteralNullable = collectVariables(blocks(`variable "value" {
+  default = "ready"
+  nullable = var.nullable
+}`), new Map());
+  assert.equal(nonliteralNullable.get('value').value, 'ready');
 });
 
 test('compares saved-plan state, variable metadata, and output snapshots', () => {
@@ -237,6 +249,45 @@ resource "terraform_data" "child" { input = terraform_data.seed.output }
   assert.ok(result.plan.execution_scope);
   assert.equal(result.plan.changed, true);
   assert.deepEqual(JSON.parse(result.plan.resulting_state).resources, []);
+});
+
+test('execution scopes keep valid provider values and skip malformed addresses', () => {
+  const directory = '/tmp/terraform-planning-provider-scope-coverage';
+  const parsed = parseHcl('terraform {}\n', 'scope.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const state = parseStateFile(emptyStateSource()).state;
+  assert.ok(state);
+  const result = buildExecutionPlanWithOutputs(directory, 'default', `${directory}/terraform.tfstate`, {
+    directory,
+    files: [{ filename: 'scope.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  }, state, {
+    includeExecutionScope: true,
+    providerResourceValues: new Map([
+      ['malformed', stringValue('ignored')],
+      ['terraform_data.seed', stringValue('provider-value')],
+      ['example_item.current', stringValue('resource-value')],
+    ]),
+    providerDataValues: new Map([
+      ['data.example_lookup.current', stringValue('data-value')],
+      ['malformed', stringValue('ignored')],
+      ['other.example_lookup.invalid', stringValue('ignored')],
+      ['data.too.many.parts', stringValue('ignored')],
+    ]),
+    providerEphemeralValues: new Map([
+      ['ephemeral.example_token.current', stringValue('ephemeral-value')],
+      ['malformed', stringValue('ignored')],
+      ['other.example_token.invalid', stringValue('ignored')],
+      ['ephemeral.too.many.parts', stringValue('ignored')],
+    ]),
+  });
+  assert.ok(result.plan.execution_scope);
+  const scope = decodeDynamicValue({ msgpack: Buffer.from(result.plan.execution_scope, 'base64') }, dynamicType);
+  assert.equal(scope.state, 'known');
+  assert.equal(scope.value.get('example_item').value.get('current').value, 'resource-value');
+  assert.equal(scope.value.get('data').value.get('example_lookup').value.get('current').value, 'data-value');
+  assert.equal(scope.value.get('ephemeral').value.get('example_token').value.get('current').value, 'ephemeral-value');
+  assert.equal(scope.value.get('terraform_data').value.get('seed').value, 'provider-value');
 });
 
 test('plans deposed terraform_data state with optional collection metadata', () => {
@@ -463,6 +514,111 @@ test('applies terraform_data operations and validates saved state metadata', () 
     resource_block: block('resource "terraform_data" "item" { input = var.value }'),
     dependencies: [],
   }, variableScope('value', withEphemeral(stringValue('temporary'), true))), /Ephemeral values cannot be stored/);
+});
+
+test('plans and applies terraform_data resources with all optional attributes omitted', () => {
+  const directory = '/tmp/terraform-planning-empty-data-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const parsed = parseHcl('resource "terraform_data" "empty" {}\n', 'empty-data.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'empty-data.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const plan = buildExecutionPlanWithOutputs(directory, 'default', `${directory}/terraform.tfstate`, configuration, initial).plan;
+  const operation = plan.terraform_data_operations?.[0];
+  assert.equal(operation?.action, 'create');
+  assert.ok(operation);
+
+  const applied = applyTerraformDataOperationToState(initial, operation, {}).value;
+  assert.equal(applied.value.get('input').state, 'null');
+  assert.equal(applied.value.get('triggers_replace').state, 'null');
+  assert.equal(applied.value.get('store').state, 'null');
+});
+
+test('plans terraform_data against legacy state with omitted optional attributes', () => {
+  const directory = '/tmp/terraform-planning-legacy-data-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const original = applyTerraformDataOperationToState(initial, {
+    resource_name: 'legacy',
+    action: 'create',
+    resource_block: block('resource "terraform_data" "legacy" { input = "old" }'),
+    dependencies: [],
+  }, {});
+  const document = JSON.parse(original.source);
+  const attributes = document.resources[0].instances[0].attributes;
+  delete attributes.input;
+  delete attributes.output;
+  delete attributes.triggers_replace;
+  delete attributes.store;
+  const legacyState = parseStateFile(JSON.stringify(document)).state;
+  assert.ok(legacyState);
+
+  const operation = {
+    resource_name: 'legacy',
+    action: 'update',
+    resource_block: block(`resource "terraform_data" "legacy" {
+  input = "new"
+  triggers_replace = ["new"]
+  store { input = "new" }
+  lifecycle { ignore_changes = all }
+}`),
+    dependencies: [],
+  };
+  const applied = applyTerraformDataOperationToState(legacyState, operation, {});
+  assert.equal(applied.value?.value.get('input').state, 'null');
+  assert.equal(applied.value?.value.get('triggers_replace').state, 'null');
+  assert.equal(applied.value?.value.get('store').state, 'null');
+});
+
+test('addresses imported and conditional operations with module and instance metadata', () => {
+  assert.equal(terraformDataAddress({ resource_name: 'item' }), 'terraform_data.item');
+  assert.equal(terraformDataAddress({ resource_name: 'item', instance_key: { kind: 'number', value: 2 } }),
+    'terraform_data.item[2]');
+  assert.equal(terraformDataAddress({ module_address: 'module.child', resource_name: 'item',
+    instance_key: { kind: 'string', value: 'blue' } }), 'module.child.terraform_data.item["blue"]');
+  assert.equal(providerEphemeralAddress({ type_name: 'example_token', ephemeral_name: 'token' }),
+    'ephemeral.example_token.token');
+  assert.equal(providerEphemeralAddress({ module_address: 'module.child', type_name: 'example_token', ephemeral_name: 'token',
+    instance_key: { kind: 'number', value: 0 } }), 'module.child.ephemeral.example_token.token[0]');
+
+  assert.deepEqual(conditionScopeMetadata({}, stringValue('self-id')), {});
+  const sensitiveScope = { var: objectValue(new Map([['token', withSensitive(stringValue('secret'), true)]])) };
+  const metadata = conditionScopeMetadata(sensitiveScope, stringValue('self-id'));
+  assert.equal(typeof metadata.condition_scope_paths, 'string');
+
+  const conditionBlock = block(`resource "terraform_data" "item" {
+  input = var.value
+  lifecycle {
+    precondition {
+      condition = var.enabled
+      error_message = "The value must be enabled."
+    }
+  }
+}`);
+  const operation = makeConditionOnlyOperation('terraform_data.item', conditionBlock, {
+    var: objectValue(new Map([['enabled', booleanValue(true)], ['value', stringValue('ready')]])),
+  }, stringValue('self-id'), ['terraform_data.seed'], 'module.child');
+  assert.equal(operation.address, 'terraform_data.item');
+  assert.equal(operation.module_address, 'module.child');
+  assert.deepEqual(operation.dependencies, ['terraform_data.seed']);
+
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const imported = parseStateFile(importTerraformDataState(initial, {
+    resource_name: 'imported',
+    module_address: 'module.child',
+    instance_key: { kind: 'string', value: 'blue' },
+    each_mode: 'map',
+    dependencies: [],
+  }, 'import-id')).state;
+  assert.ok(imported);
+  assert.equal(imported.resources[0]?.module, 'module.child');
+  assert.equal(imported.resources[0]?.eachMode, 'map');
+  assert.equal(imported.resources[0]?.instances[0]?.indexKey?.value, 'blue');
 });
 
 test('applies compatible terraform_data create batches and rejects invalid batch entries', () => {
@@ -739,6 +895,114 @@ test('validates malformed declarations and terraform_data state entries', () => 
   assert.equal(terraformDataResourceValues(emptyState).get('terraform_data.item')?.state, 'null');
 });
 
+test('rejects saved plans with invalid persisted condition and check statuses', () => {
+  const directory = '/tmp/terraform-planning-invalid-results-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const parsed = parseHcl('terraform {}\n', 'empty.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'empty.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const plan = buildExecutionPlanWithOutputs(
+    directory, 'default', `${directory}/terraform.tfstate`, configuration, initial,
+  ).plan;
+  const condition = {
+    kind: 'resource', config_address: 'terraform_data.item', status: 'pass',
+    objects: [{ address: 'terraform_data.item', status: 'pass', problems: [] }],
+  };
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    native_condition_results: [{ ...condition, status: 'invalid' }],
+  })), /unsupported format/u);
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    planned_condition_results: [{ ...condition, objects: [{ ...condition.objects[0], status: 'invalid' }] }],
+  })), /unsupported format/u);
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    check_results: [{ address: 'check.item', config_address: 'check.item', status: 'invalid', problems: [] }],
+  })), /unsupported format/u);
+  const { status: _conditionStatus, ...missingGroupStatus } = condition;
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    native_condition_results: [missingGroupStatus],
+  })), /unsupported format/u);
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    planned_condition_results: [{
+      ...condition,
+      objects: [{ address: 'terraform_data.item', problems: [] }],
+    }],
+  })), /unsupported format/u);
+  assert.throws(() => parseSavedPlan(JSON.stringify({
+    ...plan,
+    check_results: [{ address: 'check.item', config_address: 'check.item', problems: [] }],
+  })), /unsupported format/u);
+});
+
+test('checks module dependencies and dependencies on empty resource groups', () => {
+  const directory = '/tmp/terraform-planning-dependency-edge-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const planSource = (source) => {
+    const parsed = parseHcl(source, 'dependencies.tf');
+    assert.deepEqual(parsed.diagnostics, []);
+    const configuration = {
+      directory,
+      files: [{ filename: 'dependencies.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+      diagnostics: [],
+    };
+    return buildExecutionPlanWithOutputs(
+      directory, 'default', `${directory}/terraform.tfstate`, configuration, initial,
+    ).plan;
+  };
+
+  assert.throws(() => planSource(`resource "terraform_data" "item" {
+  input = module.missing.value
+}`), /depends on an undeclared module/u);
+
+  const plan = planSource(`resource "terraform_data" "empty" {
+  count = 0
+}
+resource "terraform_data" "dependent" {
+  input = "ready"
+  depends_on = [terraform_data.empty]
+}`);
+  const dependent = plan.terraform_data_operations?.find((operation) => operation.resource_name === 'dependent');
+  assert.deepEqual(dependent?.dependencies, ['terraform_data.empty']);
+});
+
+test('expands local references once when collecting resource dependencies', () => {
+  const directory = '/tmp/terraform-planning-repeated-local-coverage';
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+  const parsed = parseHcl('locals { value = "ready" }\nresource "terraform_data" "item" { input = "${local.value}-${local.value}" }\n', 'locals.tf');
+  assert.deepEqual(parsed.diagnostics, []);
+  const configuration = {
+    directory,
+    files: [{ filename: 'locals.tf', format: 'hcl', parseResult: parsed, diagnostics: [] }],
+    diagnostics: [],
+  };
+  const plan = buildExecutionPlanWithOutputs(
+    directory, 'default', `${directory}/terraform.tfstate`, configuration, initial,
+  ).plan;
+  assert.equal(plan.terraform_data_operations?.length, 1);
+});
+
+test('rejects ephemeral values used as output boolean settings', () => {
+  const output = block(`output "value" {
+  value = "ready"
+  sensitive = var.flag
+}`);
+  const scope = {
+    var: objectValue(new Map([['flag', withEphemeral(booleanValue(true), true)]])),
+  };
+  assert.throws(() => evaluateOutputs([output], scope), /Argument "sensitive" cannot be ephemeral/u);
+});
+
 test('compares saved output snapshots with optional fields', () => {
   const desired = new Map([['value', { value: stringValue('ready'), sensitive: false }]]);
   const withoutType = parseHclJson('{"value":{"value":"ready","sensitive":false}}').value;
@@ -819,6 +1083,11 @@ test('validates terraform_data blocks and operation graph integrity', () => {
   store {}
 }`)),
     /can have only one store block/);
+  assert.throws(() => validateTerraformDataBlock(block(`resource "terraform_data" "item" {
+  store {
+    nested {}
+  }
+}`)), /Nested block "nested" is not supported in terraform_data.store/u);
 
   assert.throws(() => validateOperationDependencyGraph([
     { type_name: 'example_item', resource_name: 'same', dependencies: [] },

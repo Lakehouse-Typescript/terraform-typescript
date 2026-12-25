@@ -47,6 +47,11 @@ server.addService(service, {
   ),
   ListResource: (call) => {
     const requestMode = value(call.request.config)?.mode;
+    if (requestMode === 'no-diagnostic') {
+      call.write({ identity: { identity_data: wire({ id: 'plain' }) }, display_name: 'plain' });
+      call.end();
+      return;
+    }
     if (requestMode === 'error') {
       call.write({ diagnostic: [{ severity: 'ERROR', summary: 'List failed.' }] });
       call.end();
@@ -68,6 +73,11 @@ server.addService(service, {
   },
   InvokeAction: (call) => {
     const requestMode = value(call.request.config)?.mode;
+    if (requestMode === 'completion-no-diagnostics') {
+      call.write({ completed: {} });
+      call.end();
+      return;
+    }
     if (requestMode === 'empty') {
       call.end();
       return;

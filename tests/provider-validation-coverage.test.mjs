@@ -141,6 +141,49 @@ test('reports module installation and provider lockfile failures', async (t) => 
   assert(lockResult.diagnostics[0]?.detail?.includes('Could not parse .terraform.lock.hcl'));
 });
 
+test('skips implicit provider configuration validation and walks dynamic block expressions', async (t) => {
+  const directory = fixture(t, `terraform {
+  required_providers { example = { source = "example/example" } }
+}
+variable "seed" { type = string }
+module "child" { source = "./child" }
+resource "example_item" "item" {
+  dynamic "nested" {
+    for_each = []
+    iterator = entry
+    content {
+      name = entry.value
+    }
+  }
+}
+`);
+  const { configuration, moduleTree } = await buildModuleTree(directory);
+  const result = await validateInstalledProviderConfiguration(configuration, directory, {
+    moduleTree,
+    skipImplicitProviderConfigurations: true,
+  });
+  assert(result.diagnostics.some((diagnostic) => diagnostic.summary.includes('Could not load provider')));
+  assert.equal(result.diagnostics.some((diagnostic) => diagnostic.summary.includes('Provider configuration validation failed')), false);
+});
+
+test('includes source text and reports ambiguous implicit provider matches', async (t) => {
+  const source = `terraform {
+  required_providers {
+    example = { source = "org/example" }
+    alternate = { source = "other/example" }
+  }
+}
+provider "example" { alias = "west" }
+resource "example_item" "item" { name = "value" }
+`;
+  const directory = fixture(t, source);
+  const configuration = await loadConfiguration(directory, { includeSource: true });
+  const result = await validateInstalledProviderConfiguration(configuration, directory, { includeSource: true });
+  assert.equal(result.sources.get(join(directory, 'main.tf')), source);
+  assert(result.diagnostics.some((diagnostic) => diagnostic.summary.includes('matches more than one provider source')));
+  assert(result.diagnostics.some((diagnostic) => diagnostic.summary.includes('Could not load provider')));
+});
+
 test('evaluates provider function expressions while validating configuration', async (t) => {
   const directory = fixture(t, 'output "encoded" { value = provider::missing::not_found("value") }\n');
   const { configuration, moduleTree } = await buildModuleTree(directory);

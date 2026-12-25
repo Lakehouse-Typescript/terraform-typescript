@@ -94,6 +94,23 @@ const fixtureEnvironment = {
   TERRAFORM_EPHEMERAL_EVENTS: undefined,
 };
 
+test('applies a sparse empty provider plan without optional plan sections', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-provider-apply-sparse-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const initial = parseStateFile(emptyStateSource()).state;
+  assert.ok(initial);
+
+  const writes = [];
+  const result = await applyProviderExecutionPlan({
+    directory,
+    state_file: join(directory, 'terraform.tfstate'),
+  }, initial, async (value) => writes.push(value));
+
+  assert.equal(JSON.parse(result).serial, Number(initial.serial));
+  assert.equal(JSON.parse(result).resources.length, 0);
+  assert.deepEqual(writes, []);
+});
+
 test('applies a provider plan directly and persists the resulting state', { skip }, async (t) => {
   await withEnvironment(fixtureEnvironment, async () => {
     const project = await createPlan(t, `resource "example_item" "item" { name = "one" }
@@ -357,11 +374,15 @@ test('deletes a provider resource from its applied state', { skip }, async (t) =
 
 test('uses provider destroy planning during replacement and rejects deferred or non-null plans', { skip }, async (t) => {
   await withEnvironment({ ...fixtureEnvironment, TF_IDENTITY_FIXTURE_PLAN_DESTROY: '1' }, async () => {
-    const project = await createPlan(t);
+    const project = await createPlan(t, `resource "example_item" "item" {
+  name = "one"
+  lifecycle { create_before_destroy = true }
+}
+`);
     const created = parseStateFile(await applyProviderExecutionPlan(project.plan, project.initialState, async () => {}));
     assert.ok(created.state);
     const configuration = await loadConfiguration(project.directory);
-    const replacementPlan = await buildProviderExecutionPlan({
+    const plannedReplacement = await buildProviderExecutionPlan({
       directory: project.directory,
       workspace: 'default',
       stateFile: join(project.directory, 'terraform.tfstate'),
@@ -369,6 +390,10 @@ test('uses provider destroy planning during replacement and rejects deferred or 
       state: created.state,
       forceReplaceAddresses: ['example_item.item'],
     });
+    const replacementPlan = {
+      ...plannedReplacement,
+      provider_operations: plannedReplacement.provider_operations.map((operation) => ({ ...operation, create_before_destroy: true })),
+    };
     assert.equal(replacementPlan.provider_operations[0].action, 'replace');
     const replaced = await applyProviderExecutionPlan(replacementPlan, created.state, async () => {});
     assert.equal(JSON.parse(replaced).resources[0].instances.length, 1);
@@ -383,6 +408,11 @@ test('uses provider destroy planning during replacement and rejects deferred or 
       created.state,
       async () => {},
     )), /planned a non-null state while destroying example_item\.item/u);
+    await assert.rejects(withEnvironment({ TF_IDENTITY_FIXTURE_NON_NULL_DELETE: '1' }, () => applyProviderExecutionPlan(
+      replacementPlan,
+      created.state,
+      async () => {},
+    )), /returned a non-null state while destroying example_item\.item/u);
   });
 });
 
@@ -561,6 +591,38 @@ test('replaces provider resources with create-before-destroy state cleanup', { s
     assert.ok(replaced.state);
     assert.equal(replaced.state.resources[0].instances.filter((instance) => !instance.deposed).length, 1);
     assert.equal(replaced.state.resources[0].instances.some((instance) => instance.deposed), false);
+  });
+});
+
+test('rejects a non-null provider result while removing a saved deposed instance', { skip }, async (t) => {
+  await withEnvironment(fixtureEnvironment, async () => {
+    const project = await createPlan(t);
+    const created = JSON.parse(await applyProviderExecutionPlan(project.plan, project.initialState, async () => {}));
+    const deposedResource = structuredClone(created.resources[0]);
+    deposedResource.name = 'old';
+    deposedResource.instances = deposedResource.instances.map((instance) => ({ ...instance, deposed: 'old-object' }));
+    created.resources.push(deposedResource);
+    const state = parseStateFile(JSON.stringify(created)).state;
+    assert.ok(state);
+
+    const configuration = await loadConfiguration(project.directory);
+    const plan = await buildProviderExecutionPlan({
+      directory: project.directory,
+      workspace: 'default',
+      stateFile: join(project.directory, 'terraform.tfstate'),
+      configuration,
+      state,
+      refresh: false,
+    });
+    const deposedOperation = plan.provider_operations.find((operation) => operation.deposed_key === 'old-object');
+    assert.ok(deposedOperation);
+    const deposedPlan = { ...plan, provider_operations: [deposedOperation] };
+    const cleaned = parseStateFile(await applyProviderExecutionPlan(deposedPlan, state, async () => {})).state;
+    assert.ok(cleaned);
+    assert.equal(cleaned.resources.some((resource) => resource.name === 'old'), false);
+    await assert.rejects(withEnvironment({ TF_IDENTITY_FIXTURE_NON_NULL_DELETE: '1' }, () => applyProviderExecutionPlan({
+      ...deposedPlan,
+    }, state, async () => {})), /returned a non-null state while destroying a deposed object/u);
   });
 });
 
@@ -814,6 +876,14 @@ test('applies a direct provider action invocation', { skip }, async (t) => {
     }, project.initialState, async () => {}, undefined, undefined, (event) => events.push(event));
     assert.deepEqual(events.map((event) => event.phase), ['start', 'progress', 'complete']);
     assert.equal(JSON.parse(result).resources?.length ?? 0, 0);
+
+    const action = project.plan.action_invocations[0];
+    assert.ok(action);
+    await assert.rejects(applyProviderExecutionPlan({
+      ...project.plan,
+      invoke_action: 'action.example_record.run',
+      action_invocations: [action, { ...action, type_name: 'example_missing' }],
+    }, project.initialState, async () => {}), /Provider schema for action action\.example_missing\.run has changed/u);
   });
 });
 

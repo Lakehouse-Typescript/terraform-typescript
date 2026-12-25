@@ -308,6 +308,12 @@ class Lexer {
         const end = findTemplateSequenceEnd(value, index + 2);
         if (end < 0) break;
         index = end + 1;
+        // A strip marker consumes the next literal token through its newline.
+        // The following indentation is then mid-line for heredoc dedenting.
+        if (value[end - 1] === '~') {
+          const newline = /^[^\S\n]*\n/u.exec(value.slice(index));
+          if (newline) index += newline[0].length;
+        }
       } else {
         lineStart = value[index] === '\n';
         index++;

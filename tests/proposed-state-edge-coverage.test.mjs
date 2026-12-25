@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { proposeProviderState } from '../dist/providers/proposed-state.js';
-import { dynamicType, listValue, mapValue, nullValue, objectValue, setValue, stringType, stringValue } from '../dist/runtime/value.js';
+import { dynamicType, listValue, mapValue, nullValue, objectValue, setValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 
 const attribute = (name, options = {}) => ({
   name,
@@ -116,4 +116,53 @@ test('nested configured values retain or reject prior state through list, block,
     group: mapValue(new Map([['one', object({ profile: object({ name: text('configured') }) })]])),
   }), object({ group: nullString() }));
   assert.equal(field(preserved, 'group').state, 'null');
+});
+
+test('retains unknown computed values and fills omitted computed attributes from prior state', () => {
+  const computed = attribute('id', { computed: true });
+  const providerSchema = schema([computed]);
+  const unknownPrior = unknownValue({ kind: 'object', attributes: new Map([['id', stringType]]) }, true);
+  const unknownPlan = proposeProviderState(providerSchema, unknownPrior, object({ id: nullString() }));
+  assert.equal(field(unknownPlan, 'id').state, 'unknown');
+  assert.equal(field(unknownPlan, 'id').sensitive, true);
+
+  const previous = object({ id: text('generated-before'), extra: text('unchanged') });
+  const omitted = proposeProviderState(providerSchema, previous, object({}));
+  assert.equal(field(omitted, 'id').value, 'generated-before');
+  assert.equal(field(omitted, 'extra'), undefined);
+});
+
+test('covers missing, unknown, and prior nested provider collection values', () => {
+  const itemSchema = schema([
+    attribute('name', { optional: true }),
+    attribute('id', { computed: true }),
+  ]);
+  const root = schema([], [['items', { name: 'items', mode: 'list', schema: itemSchema }]]);
+  const omitted = proposeProviderState(root, nullValue(), object({}));
+  assert.equal(field(omitted, 'items'), undefined);
+
+  const unknownItems = unknownValue({ kind: 'list', elementType: itemSchema.valueType });
+  const unknown = proposeProviderState(root, nullValue(), object({ items: unknownItems }));
+  assert.equal(field(unknown, 'items'), unknownItems);
+
+  const configured = object({ items: listValue([object({ name: text('new'), id: nullString() })]) });
+  const fresh = proposeProviderState(root, nullValue(), configured);
+  assert.equal(field(fresh, 'items').value[0].value.get('name').value, 'new');
+
+  const computedSettings = attribute('settings', {
+    type: dynamicType,
+    optional: true,
+    computed: true,
+    nestedMode: 'list',
+    nestedAttributes: itemSchema.attributes,
+  });
+  const settingsSchema = schema([computedSettings]);
+  const withConfiguredChild = proposeProviderState(settingsSchema,
+    object({ settings: listValue([object({ name: text('kept'), id: text('generated') })]) }),
+    object({ settings: nullString() }));
+  assert.equal(field(withConfiguredChild, 'settings').state, 'null');
+  const withComputedOnlyChild = proposeProviderState(settingsSchema,
+    object({ settings: listValue([object({ id: text('generated') })]) }),
+    object({ settings: nullString() }));
+  assert.equal(field(withComputedOnlyChild, 'settings').value[0].value.get('id').value, 'generated');
 });

@@ -13,12 +13,13 @@ import {
   unknownValue,
 } from '../dist/runtime/value.js';
 
-function evaluate(source, variables = {}) {
+function evaluate(source, variables = {}, context = {}) {
   const parsed = parseHclExpression(source);
   assert.deepEqual(parsed.diagnostics, [], source);
   assert.ok(parsed.expression, source);
   return evaluateExpression(parsed.expression, {
     scope: { var: objectValue(new Map(Object.entries(variables))) },
+    ...context,
   });
 }
 
@@ -302,4 +303,19 @@ test('handles nested template references, sensitive file paths, and wrapped func
   assert.throws(() => evaluateExpression(parsed.expression, {
     functions: { explode: () => { throw 'non-error failure'; } },
   }), /non-error failure/u);
+});
+
+test('covers reachable template, collection, and plan-time evaluator edges', () => {
+  const templates = objectValue(new Map([['contents', stringValue('${name}')]]));
+  assert.equal(evaluate('templatestring(var.templates["contents"], { name = "world" })', { templates }).value, 'world');
+  assert.throws(() => evaluate('templatestring(var.template, {})', {
+    template: stringValue('${1 + }'),
+  }), /Expected expression/u);
+  assert.throws(() => evaluate('plantimestamp()', {}, { isTerraformConsole: true }), /Terraform console/u);
+
+  assert.equal(evaluate('slice(tolist([1, 2]), 0, 1)').value.length, 1);
+  assert.throws(() => evaluate('setunion(1)'), /Expected a sequence, got number/u);
+  assert.throws(() => evaluate('try(explode())', {}, {
+    functions: { explode: () => { throw 'non-Error failure'; } },
+  }), /non-Error failure/u);
 });

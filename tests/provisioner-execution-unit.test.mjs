@@ -13,7 +13,7 @@ import {
   validateResourceProvisionerConfig,
 } from '../dist/operations/provisioners.js';
 import { encodeDynamicValue } from '../dist/providers/dynamic-value.js';
-import { dynamicType, objectValue, stringValue } from '../dist/runtime/value.js';
+import { dynamicType, objectValue, stringType, stringValue, unknownValue } from '../dist/runtime/value.js';
 import { parseStateFile } from '../dist/state/statefile.js';
 
 function makeDirectory(t) {
@@ -195,9 +195,23 @@ test('honors local-exec when and on_failure settings', async (t) => {
   assert.equal(readFileSync(output, 'utf8'), 'destroyed');
 
   await assert.rejects(
-    runResource(directory, resourceSource(localExec('process.exit(9)', { quiet: true }))),
+    runResource(directory, resourceSource(localExec('process.exit(9)', { quiet: true, onFailure: 'fail' }))),
     /Resource local-exec provisioner for terraform_data\.example failed: The local command exited with status 9\./,
   );
+});
+
+test('requires known local-exec commands at execution time', async (t) => {
+  const directory = makeDirectory(t);
+  const missingCommand = parseResource(resourceSource('provisioner "local-exec" {}'));
+  await assert.rejects(runResourceProvisioners(
+    { directory }, missingCommand, savedScope(), 'terraform_data.example', objectValue(new Map()), 'create',
+  ), /requires the "command" argument/u);
+
+  const unknownCommand = parseResource(resourceSource('provisioner "local-exec" { command = var.command }'));
+  const scope = savedScope(objectValue(new Map([['var', objectValue(new Map([['command', unknownValue(stringType)]]))]])));
+  await assert.rejects(runResourceProvisioners(
+    { directory }, unknownCommand, scope, 'terraform_data.example', objectValue(new Map()), 'create',
+  ), /not known at apply time/u);
 });
 
 test('skips absent resource provisioners and rejects unavailable saved scopes', async (t) => {
@@ -455,5 +469,21 @@ test('matches removed provisioners for numeric and string resource instances', a
   };
 
   await runPlainRemovedProvisioners(plan, parsedState());
+});
+
+test('skips empty and unmatched removed-provisioner plans', async (t) => {
+  const directory = makeDirectory(t);
+  const state = parsedState();
+  await runPlainRemovedProvisioners({ directory }, state);
+  await runPlainRemovedProvisioners({ directory, removed_provisioners: [] }, state);
+  await runPlainRemovedProvisioners({
+    directory,
+    removed_provisioners: [{ address: 'terraform_data.saved', provisioners: [], scope: savedScope() }],
+  }, state);
+  await runPlainRemovedProvisioners({
+    directory,
+    removed_provisioners: [{ address: 'terraform_data.saved', provisioners: [], scope: savedScope() }],
+    terraform_data_operations: [{ action: 'delete', resource_name: 'unmatched', dependencies: [] }],
+  }, state);
 });
 

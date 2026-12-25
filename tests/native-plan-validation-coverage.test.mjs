@@ -78,6 +78,11 @@ test('rejects errored, deferred, and invalid direct-action plan headers', async 
   const direct = readNativePlanHeader(withField(directArchive, 32, [Buffer.from('action.example.run')]), directory);
   assert.equal(direct.plan.invoke_action, 'action.example.run');
   assert.equal(direct.plan.planning_mode, 'normal');
+
+  assert.throws(() => readNativePlanHeader(withField(archive, 28, [Buffer.from('undeclared')]), directory),
+    /invalid or persisted ephemeral input variables/u);
+  assert.throws(() => readNativePlanHeader(withField(archive, 28, [Buffer.from('duplicate'), Buffer.from('duplicate')]), directory),
+    /invalid or persisted ephemeral input variables/u);
 });
 
 test('validates native resource actions and address selection', async () => {
@@ -280,6 +285,10 @@ test('validates saved-plan drift, target addresses, modes, and backend metadata'
   assert.throws(() => readNativePlanHeader(withField(archive, 13, [message([
     [1, Buffer.from('local')], [3, Buffer.from('default')],
   ])]), directory), /invalid backend/u);
+  const invalidSettings = encodeDynamicValue(objectValue(new Map([['unsupported', stringValue('value')]])), dynamicType).msgpack;
+  assert.throws(() => readNativePlanHeader(withField(archive, 13, [message([
+    [1, Buffer.from('local')], [2, message([[1, invalidSettings]])], [3, Buffer.from('default')],
+  ])]), directory), /invalid backend configuration/u);
   assert.throws(() => readNativePlanHeader({ ...archive, state: 'not JSON' }, directory), /invalid state snapshot/u);
 
   assert.equal(readNativePlanHeader(withField(archive, 17, [1n]), directory).plan.planning_mode, 'destroy');
@@ -293,11 +302,14 @@ test('rejects malformed variable metadata and unsupported ephemeral inputs', asy
   assert.throws(() => readNativePlanHeader(withField(archive, 28, [Buffer.from('value')]), '/tmp/native-plan-validation'), /ephemeral input variables/u);
 });
 
+
 test('preserves ephemeral apply-time variables in native plan headers', async () => {
   const archive = await readTerraformPlanArchive(readFileSync(fixture));
   const directory = '/tmp/native-plan-validation';
   const ephemeralConfiguration = withFiles(archive, (files) => {
     files.set('tfconfig/m-/main.tf', Buffer.from('variable "secret" {\n  type = string\n  ephemeral = true\n}'));
+    files.set('tfconfig/modules.json', Buffer.from(JSON.stringify([{ Key: '', Dir: '.' }])));
+    files.delete('tfconfig/m-child/main.tf');
   });
   const emptyValues = withField(ephemeralConfiguration, 2, []);
   const scrubbed = readNativePlanHeader(withField(emptyValues, 28, []), directory).plan;
@@ -320,6 +332,42 @@ test('preserves ephemeral apply-time variables in native plan headers', async ()
   await assert.throws(() => readNativePlanHeader(
     withField(emptyValues, 28, [Buffer.from('secret'), Buffer.from('secret')]), directory,
   ), /ephemeral input variables/u);
+});
+
+test('rejects invalid native previous state, unsupported state, target, and apply-time values', async () => {
+  const archive = await readTerraformPlanArchive(readFileSync(fixture));
+  const directory = '/tmp/native-plan-validation';
+
+  const invalidPrevious = withFiles(archive, (files) => files.set('tfstate-prev', Buffer.from('{')));
+  await assert.rejects(() => readNativeApplyPlan(invalidPrevious, directory), /invalid previous state/u);
+
+  const state = JSON.parse(archive.state);
+  state.resources = [{
+    mode: 'managed',
+    type: 'terraform_data',
+    name: 'deposed',
+    provider: 'provider["registry.terraform.io/hashicorp/terraform"]',
+    instances: [{ schema_version: 0, attributes: { id: 'old' }, sensitive_attributes: [], deposed: 'old-object' }],
+  }];
+  await assert.rejects(() => readNativeApplyPlan({ ...archive, state: JSON.stringify(state) }, directory),
+    /state outside the supported resource subset/u);
+
+  const inconsistentModules = withFiles(archive, (files) => {
+    files.set('tfconfig/m-/main.tf', Buffer.from('terraform {}'));
+  });
+  await assert.rejects(() => readNativeApplyPlan(withField(inconsistentModules, 19, []), directory),
+    /inconsistent module snapshot/u);
+
+  await assert.rejects(() => readNativeApplyPlan(
+    withField(archive, 5, [Buffer.from('terraform_data.items["beta"]')]), directory,
+  ), /a resource outside the target selection/u);
+
+  const ephemeralConfiguration = withFiles(archive, (files) => {
+    const source = files.get('tfconfig/m-/main.tf').toString('utf8');
+    files.set('tfconfig/m-/main.tf', Buffer.from(`${source}\nvariable "secret" {\n  type = string\n  ephemeral = true\n}`));
+  });
+  const applyTime = withField(ephemeralConfiguration, 28, [Buffer.from('secret')]);
+  await assert.rejects(() => readNativeApplyPlan(applyTime, directory), /must be set again when applying/u);
 });
 
 test('replays variable-validation and output-precondition results', async () => {

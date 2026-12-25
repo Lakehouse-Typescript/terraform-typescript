@@ -55,7 +55,10 @@ function fixture(t, options = {}) {
     },
     end() {},
   };
-  t.mock.method(ssh2.Client.prototype, 'sftp', function (callback) { callback(null, sftp); return this; });
+  t.mock.method(ssh2.Client.prototype, 'sftp', function (callback) {
+    callback(options.sftpError ?? null, options.sftpError ? undefined : sftp);
+    return this;
+  });
   t.mock.method(ssh2.Client.prototype, 'exec', function (command, callback) {
     commands.push(command);
     if (options.execError) {
@@ -284,7 +287,13 @@ async function socksProxy(t, options = {}) {
           const length = 4 + addressLength + 2;
           if (buffer.length < length) return;
           requests.push(consume(length));
-          socket.write(options.response ?? socksReply(options.responseOptions));
+          const reply = options.response ?? socksReply(options.responseOptions);
+          if (options.fragmentResponse) {
+            socket.write(reply.subarray(0, 2));
+            setTimeout(() => socket.write(reply.subarray(2)), 5);
+          } else {
+            socket.write(reply);
+          }
           phase = 'complete';
           continue;
         }
@@ -320,6 +329,58 @@ test('opens authenticated HTTP CONNECT routes and formats IPv6 targets', async (
   assert.match(proxy.requests[0], /Host: \[2001:db8::1\]:2222\r\n/);
   assert.match(proxy.requests[0], /Proxy-Authorization: Basic dGVycmFmb3JtOnNlY3JldA==\r\n/);
   assert.ok(client.connections[0].sock);
+
+  const defaultSchemeProxy = await httpProxy(t);
+  await client.run({ connection: [
+    'proxy_host = "127.0.0.1"',
+    `proxy_port = ${defaultSchemeProxy.port}`,
+    'proxy_scheme = ""',
+  ] });
+  assert.equal(defaultSchemeProxy.requests.length, 1);
+});
+
+test('uses proxy and bastion routes for file provisioners and closes failed SFTP sessions', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-file-routes-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'source.txt'), 'file contents');
+
+  const proxy = await httpProxy(t);
+  const throughProxy = fixture(t, { statBehavior: () => ({ mode: 0o100644 }) });
+  await throughProxy.runFile({
+    directory,
+    connection: proxySettings(proxy.port),
+    attributes: ['source = "source.txt"', 'destination = "/remote/source.txt"'],
+  });
+  assert.equal(proxy.requests.length, 2);
+
+  const throughBastion = fixture(t, { statBehavior: () => ({ mode: 0o100644 }) });
+  await throughBastion.runFile({
+    directory,
+    connection: ['bastion_host = "bastion.example.test"', 'bastion_port = 2200'],
+    attributes: ['source = "source.txt"', 'destination = "/remote/source.txt"'],
+  });
+  assert.equal(throughBastion.connections.length, 4);
+
+  const failedSftp = fixture(t, { sftpError: new Error('SFTP unavailable') });
+  await assert.rejects(failedSftp.runFile({
+    attributes: ['content = "contents"', 'destination = "/remote/content.txt"'],
+  }), /SFTP unavailable/u);
+});
+
+test('creates remote directory trees with relative destinations', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-ts-relative-upload-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, 'tree'));
+  writeFileSync(join(directory, 'tree', 'item.txt'), 'item');
+  const client = fixture(t, { statBehavior: () => new Error('missing') });
+
+  await client.runFile({
+    directory,
+    attributes: ['source = "tree/"', 'destination = "relative/output/"'],
+  });
+
+  assert.ok(client.sftpCalls.mkdirs.includes('relative'));
+  assert.ok(client.sftpCalls.mkdirs.includes('relative/output'));
 });
 
 test('quotes Windows remote script paths and uploads SSH files with SFTP', async (t) => {
@@ -467,6 +528,17 @@ test('reports SSH remote command setup and exit failures', async (t) => {
   const cleanupFailure = fixture(t, { unlinkError: new Error('remote cleanup failed') });
   await cleanupFailure.run();
   assert.equal(cleanupFailure.sftpCalls.unlinks.length, 1);
+
+  const closeAfterReady = fixture(t, {
+    connectBehavior() {
+      queueMicrotask(() => {
+        this.emit('ready');
+        this.emit('close');
+      });
+      return this;
+    },
+  });
+  await closeAfterReady.run();
 });
 
 test('reports HTTPS proxy handshakes and proxy socket errors', async (t) => {
@@ -540,6 +612,10 @@ test('verifies SSH host keys supplied as public keys and SHA256 fingerprints', a
   assert.equal(fingerprintConnection.hostVerifier(createHash('sha256').update(secondParsed.getPublicSSH()).digest('hex')), false);
 
   await assert.rejects(client.run({ connection: ['host_key = "not a host key"'] }), /must be a public key or SHA256 fingerprint/);
+
+  await client.run({ host: '[2001:db8::1]', connection: [`host_key = ${JSON.stringify(firstKey)}`] });
+  assert.equal(client.connections.at(-1).hostVerifier(publicKeyBytes), true);
+  assert.equal(client.connections.at(-1).hostVerifier(secondParsed.getPublicSSH()), false);
 });
 
 test('configures SSH authentication from private-key, password, and certificate settings', async (t) => {
@@ -681,6 +757,17 @@ test('handles SSH agent errors, missing identity lists, and supported key entry 
   await client.run({ connection });
   assert.equal(results.at(-1).error, undefined);
   assert.equal(results.at(-1).keys.length, response.keys.length);
+
+  response = {
+    keys: [
+      { pubKey: { pubKey: publicKey, comment: 'agent-target' } },
+      { pubKey: { pubKey: publicKey, comment: 'other-agent' } },
+    ],
+  };
+  const previousResults = results.length;
+  await client.run({ connection: ['agent = true', 'agent_identity = "target"'] });
+  while (results.length === previousResults) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.equal(results.at(-1).keys[0].pubKey.comment, 'agent-target');
 });
 
 test('omits HTTP proxy authentication and preserves bytes received with the CONNECT response', async (t) => {
@@ -700,6 +787,7 @@ test('reports HTTP CONNECT rejection, malformed status, oversized headers, and e
     ['proxy rejection', (socket) => socket.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n'), /HTTP 407/],
     ['malformed status', (socket) => socket.end('not an HTTP response\r\n\r\n'), /HTTP unknown/],
     ['oversized header', (socket) => socket.write(Buffer.alloc(32_769, 0x61)), /exceeded the maximum header size/],
+    ['oversized completed header', (socket) => socket.write(Buffer.concat([Buffer.alloc(32_769, 0x61), Buffer.from('\r\n\r\n')])), /exceeded the maximum header size/],
     ['early close', (socket) => socket.end('HTTP/1.1 200 Connection Established\r\n'), /closed the connection during its handshake/],
   ];
   for (const [name, respond, expected] of cases) {
@@ -725,12 +813,17 @@ test('negotiates SOCKS5 IPv4, domain, IPv6, and IPv4-mapped IPv6 targets', async
       password: 'secret',
     },
     { host: '2001:db8::1', encodedAddress: [4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], addressType: 4, responseType: 4 },
+    { host: '2001:db8:0:0:0:0:0:1', encodedAddress: [4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], addressType: 4, responseType: 4, fragmentResponse: true },
     { host: '::ffff:192.0.2.1', encodedAddress: [4, ...Array(10).fill(0), 255, 255, 192, 0, 2, 1], addressType: 4, responseType: 1 },
     { host: '[2001:db8::1]', encodedAddress: [4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], addressType: 4, responseType: 1 },
   ];
 
   for (const item of cases) {
-    const proxy = await socksProxy(t, { method: item.username || item.password ? 2 : 0, responseOptions: { addressType: item.responseType } });
+    const proxy = await socksProxy(t, {
+      method: item.username || item.password ? 2 : 0,
+      responseOptions: { addressType: item.responseType },
+      fragmentResponse: item.fragmentResponse,
+    });
     await client.run({
       host: item.host,
       connection: [
@@ -847,6 +940,7 @@ test('reports invalid SOCKS5 greetings, authentication, statuses, and reply addr
     const settings = proxySettings(proxy.port, { scheme: 'socks5', timeout: '30ms', ...item.settings });
     await assert.rejects(client.run({ host: item.host, connection: settings }), item.expected, item.name);
   }
+
 });
 
 test('opens a bastion tunnel directly and through an HTTP proxy', async (t) => {
@@ -916,7 +1010,7 @@ test('retries a failed SSH connection and opens a fresh proxy route', async (t) 
   const client = fixture(t, {
     connectBehavior(configuration, attempt) {
       queueMicrotask(() => {
-        if (attempt === 1) this.emit('error', new Error('temporary SSH failure'));
+        if (attempt < 3) this.emit('error', new Error('temporary SSH failure'));
         else this.emit('ready');
       });
       return this;
@@ -924,11 +1018,11 @@ test('retries a failed SSH connection and opens a fresh proxy route', async (t) 
   });
 
   await client.run({
-    connection: [...proxySettings(proxy.port, { timeout: '2s' })],
+    connection: [...proxySettings(proxy.port, { timeout: '5s' })],
   });
 
-  assert.equal(client.connections.length, 2);
-  assert.equal(proxy.requests.length, 2);
+  assert.equal(client.connections.length, 3);
+  assert.equal(proxy.requests.length, 3);
 });
 
 test('reports SSH errors and early closure before authentication completes', async (t) => {

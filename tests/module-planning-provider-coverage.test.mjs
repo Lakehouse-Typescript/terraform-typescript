@@ -569,6 +569,42 @@ resource "terraform_data" "item" {
   assert.ok(conditionOperation.dependencies.includes('terraform_data.parent'), JSON.stringify(conditionOperation.dependencies));
 });
 
+test('rejects failed child variable validations in a module plan', async (t) => {
+  const project = await fixture(t, `module "child" {
+  source = "./child"
+  name = ""
+}
+`, `variable "name" {
+  type = string
+  validation {
+    condition = length(var.name) > 0
+    error_message = "The child name must be present."
+  }
+}
+output "name" { value = var.name }
+`);
+  await assert.rejects(buildProviderModuleExecutionPlan(project.options), /The child name must be present/u);
+});
+
+test('retains failed child lifecycle conditions in the module plan', async (t) => {
+  const project = await fixture(t, `module "child" {
+  source = "./child"
+  name = "bad"
+}
+`, `variable "name" { type = string }
+resource "terraform_data" "item" {
+  input = var.name
+  lifecycle {
+    precondition {
+      condition = var.name == "good"
+      error_message = "The child name must be good."
+    }
+  }
+}
+`);
+  await assert.rejects(buildProviderModuleExecutionPlan(project.options), /The child name must be good/u);
+});
+
 test('tracks keyed resource dependencies through locals and child module inputs', async (t) => {
   const project = await fixture(t, `resource "terraform_data" "source" {
   for_each = { east = "one", west = "two" }
