@@ -1,6 +1,6 @@
 {
   "name": "terraform-typescript",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Parse Terraform configurations, validate resources, and plan infrastructure changes in TypeScript.",
   "keywords": [
     "terraform",
