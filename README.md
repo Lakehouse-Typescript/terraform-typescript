@@ -5,7 +5,7 @@ Node.js 22.19+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 A TypeScript implementation of Terraform's configuration language and core,
 targeting Terraform CLI 1.17.3 and HCL 2.
 
-[Quick start](#quick-start) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
