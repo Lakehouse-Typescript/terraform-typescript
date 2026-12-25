@@ -1,5 +1,7 @@
 # terraform-typescript
 
+Node.js 22.19+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 A TypeScript implementation of Terraform's configuration language and core,
 targeting Terraform CLI 1.17.3 and HCL 2.
 
@@ -68,3 +70,6 @@ npm test
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+[lh-pkg]: https://www.npmjs.com/package/terraform-typescript
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

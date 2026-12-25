@@ -1,12 +1,20 @@
 {
   "name": "terraform-typescript",
   "version": "0.2.1",
-  "description": "A TypeScript implementation of Terraform's configuration and infrastructure workflow.",
+  "description": "Parse Terraform configurations, validate resources, and plan infrastructure changes in TypeScript.",
+  "keywords": [
+    "terraform",
+    "infrastructure-as-code",
+    "hcl",
+    "typescript",
+    "hcl2",
+    "terraform-plan"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/terraform-typescript.git"
   },
-  "homepage": "https://github.com/Lakehouse-Typescript/terraform-typescript#readme",
+  "homepage": "https://github.com/Lakehouse-Typescript/terraform-typescript",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/terraform-typescript/issues"
   },
