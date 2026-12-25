@@ -478,8 +478,9 @@ test('selects the only workspace from a remote prefix mapping', async (t) => {
 test('acquires local state locks with timeout and ownership checks', async (t) => {
   const root = fixture(t);
   const filename = join(root, 'nested', 'terraform.tfstate');
-  await assert.rejects(acquireLocalStateLock(filename, Number.NaN), /non-negative duration/);
-  await assert.rejects(acquireLocalStateLock(filename, -1), /non-negative duration/);
+  await assert.rejects(acquireLocalStateLock(filename, { timeoutMs: Number.NaN }), /non-negative duration/);
+  await assert.rejects(acquireLocalStateLock(filename, 5), TypeError);
+  await assert.rejects(acquireLocalStateLock(filename, { timeoutMs: -1 }), /non-negative duration/);
   await assert.rejects(acquireLocalStateLock(join(root, 'x'.repeat(300))), { code: 'ENAMETOOLONG' });
 
   const probe = await openFileHandle(join(root, 'handle-probe'), 'wx');
@@ -494,11 +495,11 @@ test('acquires local state locks with timeout and ownership checks', async (t) =
   }
   assert.equal(existsSync(join(root, 'failed-lock.lock')), false);
 
-  const release = await acquireLocalStateLock(filename, 0, 'apply');
+  const release = await acquireLocalStateLock(filename, { timeoutMs: 0, operation: 'apply' });
   const lockFilename = `${filename}.lock`;
   assert.equal(JSON.parse(readFileSync(lockFilename, 'utf8')).Operation, 'apply');
-  await assert.rejects(acquireLocalStateLock(filename, 0, 'plan'), /locked by another operation/);
-  await assert.rejects(acquireLocalStateLock(filename, 30, 'plan'), /locked by another operation/);
+  await assert.rejects(acquireLocalStateLock(filename, { timeoutMs: 0, operation: 'plan' }), /locked by another operation/);
+  await assert.rejects(acquireLocalStateLock(filename, { timeoutMs: 30, operation: 'plan' }), /locked by another operation/);
   await release();
   assert.equal(existsSync(lockFilename), false);
 
@@ -523,13 +524,13 @@ test('canceling a lock waiter preserves the current owner', async (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const filename = join(root, 'state');
   const controller = new AbortController();
-  const release = await acquireLocalStateLock(filename, 0, 'owner', controller.signal);
+  const release = await acquireLocalStateLock(filename, { timeoutMs: 0, operation: 'owner', signal: controller.signal });
   const reason = new Error('stop waiting');
-  const waiting = acquireLocalStateLock(filename, 10_000, 'waiter', controller.signal);
+  const waiting = acquireLocalStateLock(filename, { timeoutMs: 10_000, operation: 'waiter', signal: controller.signal });
   setTimeout(() => controller.abort(reason), 20);
   await assert.rejects(waiting, (error) => error === reason);
   await assert.rejects(acquireLocalStateLock(filename), /locked by another/);
   await release();
-  await assert.rejects(acquireLocalStateLock(filename, 0, 'next', controller.signal), (error) => error === reason);
+  await assert.rejects(acquireLocalStateLock(filename, { timeoutMs: 0, operation: 'next', signal: controller.signal }), (error) => error === reason);
   await (await acquireLocalStateLock(filename))();
 });

@@ -114,7 +114,7 @@ export async function acquireStateLocationLock(
   if (location.oss) return acquireOssStateLock(location.oss, operation, timeoutMs);
   if (location.oci) return acquireOciStateLock(location.oci, operation, timeoutMs);
   if (location.inmem) return acquireInmemStateLock(location.inmem, operation, timeoutMs);
-  return acquireLocalStateLock(location.filename, timeoutMs, operation);
+  return acquireLocalStateLock(location.filename, { timeoutMs, operation });
 }
 
 export async function forceUnlockStateLocation(location: LocalStateLocation, lockId: string): Promise<void> {

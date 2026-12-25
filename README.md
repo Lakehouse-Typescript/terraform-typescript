@@ -55,7 +55,9 @@ for the packages to install for each backend.
 ```js
 import { acquireLocalStateLock } from "terraform-typescript";
 
-const release = await acquireLocalStateLock("terraform.tfstate", 5000, "refresh", AbortSignal.timeout(2000));
+const release = await acquireLocalStateLock("terraform.tfstate", {
+  timeoutMs: 5000, operation: "refresh", signal: AbortSignal.timeout(2000),
+});
 try {
   // This caller owns the lock while it updates the state.
 } finally {

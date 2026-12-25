@@ -332,12 +332,21 @@ export async function writeLocalState(
   }
 }
 
+export interface LocalStateLockOptions {
+  /** Maximum time to wait for the owner. Zero attempts acquisition once. */
+  readonly timeoutMs?: number;
+  readonly operation?: string;
+  readonly signal?: AbortSignal;
+}
+
 export async function acquireLocalStateLock(
   filename: string,
-  timeoutMs = 0,
-  operation = 'state rm',
-  signal?: AbortSignal,
+  options: LocalStateLockOptions = {},
 ): Promise<() => Promise<void>> {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('Expected lock options with timeoutMs, operation and signal.');
+  }
+  const { timeoutMs = 0, operation = 'state rm', signal } = options;
   signal?.throwIfAborted();
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('State lock timeout must be a non-negative duration.');
   const lockFilename = `${filename}.lock`;
