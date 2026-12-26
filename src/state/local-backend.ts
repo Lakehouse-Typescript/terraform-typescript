@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { copyFile, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { copyFile, link, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Block, Body } from '../hcl/ast.js';
 import type { ConfigurationLoadResult } from '../config/loader.js';
@@ -339,6 +340,41 @@ export interface LocalStateLockOptions {
   readonly signal?: AbortSignal;
 }
 
+/** Only a confirmed dead local owner can be removed. Fail closed for old or foreign locks. */
+export async function forceUnlockLocalState(filename: string, id: string): Promise<void> {
+  const path = filename + '.lock';
+  const read = async (): Promise<string> => {
+    try { return await readFile(path, 'utf8'); }
+    catch (error) {
+      if (isMissingFile(error)) throw new Error('Local state locks cannot be force-unlocked when no lock exists.');
+      throw error;
+    }
+  };
+  const original = await read();
+  const lock = JSON.parse(original) as { ID?: unknown; PID?: unknown; Host?: unknown; Path?: unknown } | null;
+  if (!lock || lock.ID !== id) throw new Error('The local lock ID does not match.');
+  if (lock.Host !== hostname() || typeof lock.Path !== 'string' || resolve(lock.Path) !== resolve(filename) ||
+    typeof lock.PID !== 'number' || !Number.isSafeInteger(lock.PID) || lock.PID < 1 || lock.PID > 0x7fffffff) {
+    throw new Error('Cannot verify the local lock owner on this host.');
+  }
+  try {
+    process.kill(lock.PID, 0);
+    throw new Error('The local state lock owner is still running.');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
+  // Serialize competing unlocks. A dead owner cannot release its lock, and
+  // other cooperating writers can only acquire after this unlink succeeds.
+  const claim = path + '.unlocking';
+  await link(path, claim);
+  try {
+    if (await read() !== original) throw new Error('The local state lock changed during unlock.');
+    await unlink(path);
+  } finally {
+    await unlink(claim);
+  }
+}
+
 export async function acquireLocalStateLock(
   filename: string,
   options: LocalStateLockOptions = {},
@@ -374,7 +410,7 @@ export async function acquireLocalStateLock(
     }
     try {
       signal?.throwIfAborted();
-      await handle.writeFile(JSON.stringify({ ID: lockId, Operation: operation, Path: filename, Created: new Date().toISOString() }));
+      await handle.writeFile(JSON.stringify({ ID: lockId, Operation: operation, Path: filename, Created: new Date().toISOString(), Host: hostname(), PID: process.pid }));
       await handle.close();
       signal?.throwIfAborted();
     } catch (error) {

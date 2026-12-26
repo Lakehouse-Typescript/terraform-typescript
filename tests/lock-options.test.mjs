@@ -30,7 +30,7 @@ test('plan and apply respect state locks and lock flags', async (t) => {
     assert.equal(result.status, status, result.stdout + result.stderr);
     return result;
   };
-  const release = await acquireLocalStateLock(join(directory, 'terraform.tfstate'), 0, 'test');
+  const release = await acquireLocalStateLock(join(directory, 'terraform.tfstate'), { operation: 'test' });
   try {
     assert.match(run(['plan'], 1).stderr, /locked/);
     assert.match(run(['plan', '-lock-timeout=10ms'], 1).stderr, /locked/);

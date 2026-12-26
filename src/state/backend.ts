@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { LocalStateLocation } from './local-backend.js';
-import { acquireLocalStateLock, isValidWorkspaceName, writeLocalState } from './local-backend.js';
+import { acquireLocalStateLock, forceUnlockLocalState, isValidWorkspaceName, writeLocalState } from './local-backend.js';
 import { acquireS3StateLock, forceUnlockS3State, listS3Workspaces, readS3State, s3StateLocationForWorkspace, writeS3State } from './s3-backend.js';
 import { acquireHttpStateLock, forceUnlockHttpState, readHttpState, writeHttpState } from './http-backend.js';
 import { acquireGcsStateLock, deleteGcsState, forceUnlockGcsState, gcsStateLocationForWorkspace, listGcsWorkspaces, readGcsState, writeGcsState } from './gcs-backend.js';
@@ -130,7 +130,7 @@ export async function forceUnlockStateLocation(location: LocalStateLocation, loc
   if (location.oss) return forceUnlockOssState(location.oss, lockId);
   if (location.oci) return forceUnlockOciState(location.oci, lockId);
   if (location.inmem) return forceUnlockInmemState(location.inmem, lockId);
-  throw new Error('Local state locks cannot be force-unlocked by another process.');
+  return forceUnlockLocalState(location.filename, lockId);
 }
 
 export async function backupStateLocation(

@@ -4,7 +4,6 @@ import { loadConfiguration } from '../config/loader.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import { forceUnlockStateLocation } from '../state/backend.js';
 import { currentWorkspace, localStateLocation } from '../state/local-backend.js';
-import { isLocalStateLocation } from '../state/legacy-paths.js';
 
 export async function forceUnlockCommand(args: readonly string[] = []): Promise<number> {
   try {
@@ -17,9 +16,6 @@ export async function forceUnlockCommand(args: readonly string[] = []): Promise<
       return 1;
     }
     const location = localStateLocation(root, configuration, await currentWorkspace(root));
-    if (isLocalStateLocation(location)) {
-      throw new Error('Local state locks cannot be force-unlocked by another process.');
-    }
     if (location.pg) throw new Error('PostgreSQL state locks are released by their owning database session.');
     if (location.s3 && !location.s3.useLockfile && !location.s3.dynamodbTable) {
       throw new Error('S3 state locking is not enabled with use_lockfile or dynamodb_table.');

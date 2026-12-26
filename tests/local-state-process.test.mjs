@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { acquireLocalStateLock, writeLocalState } from '../dist/state/local-backend.js';
+import { acquireLocalStateLock, forceUnlockLocalState, writeLocalState } from '../dist/state/local-backend.js';
 
 const backend = new URL('../dist/state/local-backend.js', import.meta.url).href;
 const run = (filename, script) => promisify(execFile)(process.execPath, [
@@ -26,7 +26,7 @@ test('independent processes elect one lock owner and preserve its lock on exit',
   const filename = await statePath(t);
   const results = await Promise.all(Array.from({ length: 4 }, () => run(filename, `
     try {
-      await acquireLocalStateLock(filename, 0, 'apply');
+      await acquireLocalStateLock(filename, { operation: 'apply' });
       console.log('owner');
     } catch (error) {
       if (!error.message.includes('locked by another operation')) throw error;
@@ -38,6 +38,16 @@ test('independent processes elect one lock owner and preserve its lock on exit',
   assert.equal(lock.Operation, 'apply');
   assert.ok(lock.ID);
   await assert.rejects(acquireLocalStateLock(filename), /locked by another operation/);
+  await assert.rejects(forceUnlockLocalState(filename, 'wrong'), /ID does not match/);
+  const resultsOfUnlock = await Promise.allSettled([
+    forceUnlockLocalState(filename, lock.ID), forceUnlockLocalState(filename, lock.ID),
+  ]);
+  assert.equal(resultsOfUnlock.filter((result) => result.status === 'fulfilled').length, 1);
+  const release = await acquireLocalStateLock(filename);
+  const replacement = JSON.parse(await readFile(filename + '.lock', 'utf8'));
+  await assert.rejects(forceUnlockLocalState(filename, lock.ID), /ID does not match/);
+  await assert.rejects(forceUnlockLocalState(filename, replacement.ID), /still running/);
+  await release();
 });
 
 test('a process killed before rename leaves the previous state recoverable', async (t) => {

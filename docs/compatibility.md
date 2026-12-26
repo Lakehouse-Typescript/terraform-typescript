@@ -397,6 +397,11 @@ include nested state and retain instance keys. The `state push PATH` command val
 state snapshot before updating local, S3, HTTP, GCS, or AzureRM state. It checks lineage
 and serial values, and `-force` enables an intentional overwrite.
 
+For local state on a single host, use the ID in the state file's adjacent
+`.lock` file with `terraform-ts force-unlock LOCK_ID` after a killed apply.
+The command checks the path, host and process ID. It refuses a live, unknown
+or foreign owner. Use a shared backend across hosts or PID namespaces.
+
 Remote state edits keep a local backup snapshot. The `force-unlock LOCK_ID` command
 checks the supplied ID against S3 or GCS lock objects, DynamoDB lock records, and Azure
 blob leases, or sends it to an HTTP unlock endpoint. `moved` blocks carry module and
