@@ -1,6 +1,6 @@
 {
   "name": "terraform-typescript",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Parse Terraform configurations, validate resources, and plan infrastructure changes in TypeScript.",
   "keywords": [
     "terraform",
@@ -134,21 +134,53 @@
     "tencentcloud-sdk-nodejs-tag": ">=4.1.244"
   },
   "peerDependenciesMeta": {
-    "@alicloud/credentials": { "optional": true },
-    "@aws-sdk/client-dynamodb": { "optional": true },
-    "@aws-sdk/client-s3": { "optional": true },
-    "@aws-sdk/credential-providers": { "optional": true },
-    "@azure/identity": { "optional": true },
-    "@azure/storage-blob": { "optional": true },
-    "@google-cloud/storage": { "optional": true },
-    "@kubernetes/client-node": { "optional": true },
-    "ali-oss": { "optional": true },
-    "cos-nodejs-sdk-v5": { "optional": true },
-    "google-auth-library": { "optional": true },
-    "oci-common": { "optional": true },
-    "oci-objectstorage": { "optional": true },
-    "tablestore": { "optional": true },
-    "tencentcloud-sdk-nodejs-sts": { "optional": true },
-    "tencentcloud-sdk-nodejs-tag": { "optional": true }
+    "@alicloud/credentials": {
+      "optional": true
+    },
+    "@aws-sdk/client-dynamodb": {
+      "optional": true
+    },
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/credential-providers": {
+      "optional": true
+    },
+    "@azure/identity": {
+      "optional": true
+    },
+    "@azure/storage-blob": {
+      "optional": true
+    },
+    "@google-cloud/storage": {
+      "optional": true
+    },
+    "@kubernetes/client-node": {
+      "optional": true
+    },
+    "ali-oss": {
+      "optional": true
+    },
+    "cos-nodejs-sdk-v5": {
+      "optional": true
+    },
+    "google-auth-library": {
+      "optional": true
+    },
+    "oci-common": {
+      "optional": true
+    },
+    "oci-objectstorage": {
+      "optional": true
+    },
+    "tablestore": {
+      "optional": true
+    },
+    "tencentcloud-sdk-nodejs-sts": {
+      "optional": true
+    },
+    "tencentcloud-sdk-nodejs-tag": {
+      "optional": true
+    }
   }
 }
