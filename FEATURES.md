@@ -1,4 +1,6 @@
-# Terraform features
+# Terraform TypeScript features
+
+[Quick start](README.md#quick-start) · [terraform-typescript](README.md)
 
 ## Plan infrastructure
 

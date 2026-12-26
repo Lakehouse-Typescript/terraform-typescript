@@ -1,9 +1,8 @@
-# terraform-typescript
+# Terraform TypeScript — Infrastructure planning and HCL
 
-Node.js 22.19+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Parse Terraform configurations, validate resources, and plan infrastructure changes in TypeScript. The configuration language and core target HCL 2 and Terraform CLI 1.17.3.
 
-A TypeScript implementation of Terraform's configuration language and core,
-targeting Terraform CLI 1.17.3 and HCL 2.
+Node.js 22.19+ · [`terraform-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
