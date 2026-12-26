@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { link, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -141,13 +141,17 @@ test('overlapping releases cannot unlink a subsequent owner', async (t) => {
   assert.deepEqual(await readdir(dirname(filename)), []);
 });
 
-test('a process killed before rename leaves the previous state recoverable', async (t) => {
+test('a process killed before the state rename leaves the previous state recoverable', async (t) => {
   const filename = await statePath(t);
   await writeLocalState(filename, '{"serial":1}');
   await assert.rejects(run(filename, `
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
-    fs.rename = async () => process.kill(process.pid, 'SIGKILL');
+    const { rename } = fs;
+    fs.rename = async (from, to) => {
+      if (to === filename) process.kill(process.pid, 'SIGKILL');
+      await rename(from, to);
+    };
     syncBuiltinESMExports();
     await writeLocalState(filename, '{"serial":2}');
   `), { signal: 'SIGKILL' });
@@ -188,4 +192,60 @@ test('state publication flushes the file before rename and syncs the parent dire
   `);
   assert.deepEqual(JSON.parse(stdout), process.platform === 'win32'
     ? ['flush', 'rename'] : ['flush', 'rename', 'sync']);
+});
+
+test('a failed backup publish preserves both previous files and removes the temporary copy', async (t) => {
+  const filename = await statePath(t);
+  await writeLocalState(filename, '{"serial":1}');
+  await writeLocalState(filename, '{"serial":2}');
+  await run(filename, `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { rename } = fs;
+    fs.rename = async (from, to) => {
+      if (to === filename + '.backup') throw new Error('backup publish failed');
+      await rename(from, to);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(writeLocalState(filename, '{"serial":3}'), /backup publish failed/);
+  `);
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).serial, 2);
+  assert.equal(JSON.parse(await readFile(filename + '.backup', 'utf8')).serial, 1);
+  assert.deepEqual((await readdir(dirname(filename))).sort(), ['terraform.tfstate', 'terraform.tfstate.backup']);
+});
+
+test('a backup cannot replace a local state lock or write through a pre-existing hard link', async (t) => {
+  const filename = await statePath(t);
+  await writeLocalState(filename, '{"serial":1}');
+  const release = await acquireLocalStateLock(filename);
+  try {
+    const owner = await readFile(filename + '.lock', 'utf8');
+    await assert.rejects(writeLocalState(filename, '{}', filename + '.lock'), /state lock path/);
+    await link(filename + '.lock', filename + '.backup');
+    await writeLocalState(filename, '{"serial":2}');
+    assert.equal(await readFile(filename + '.lock', 'utf8'), owner);
+    assert.equal(JSON.parse(await readFile(filename + '.backup', 'utf8')).serial, 1);
+  } finally {
+    await release();
+  }
+});
+
+test('a process killed before the backup rename leaves both original snapshots intact', async (t) => {
+  const filename = await statePath(t);
+  await writeLocalState(filename, '{"serial":1}');
+  await writeLocalState(filename, '{"serial":2}');
+  await assert.rejects(run(filename, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { rename } = fs;
+    fs.rename = async (from, to) => {
+      if (to === filename + '.backup') process.kill(process.pid, 'SIGKILL');
+      await rename(from, to);
+    };
+    syncBuiltinESMExports();
+    await writeLocalState(filename, '{"serial":3}');
+  `), { signal: 'SIGKILL' });
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).serial, 2);
+  assert.equal(JSON.parse(await readFile(filename + '.backup', 'utf8')).serial, 1);
 });

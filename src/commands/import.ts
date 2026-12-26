@@ -9,7 +9,7 @@ import { importProviderResourceState } from '../operations/provider-apply.js';
 import { parseVariableOverride, type ExecutionPlan, type ProviderChangeOperation } from '../operations/planning.js';
 import { currentWorkspace, localStateLocation } from '../state/local-backend.js';
 import { legacyStateLocations, type LegacyStatePaths } from '../state/legacy-paths.js';
-import { acquireStateLocationLock, readStateLocation, writeStateLocation } from '../state/backend.js';
+import { acquireStateWriteLocks, readStateLocation, writeStateLocation } from '../state/backend.js';
 import { assertHcpLocalExecution } from '../state/hcp-backend.js';
 import { emptyStateSource, parseStateFile, stateInstances } from '../state/statefile.js';
 import type { TerraformValue } from '../runtime/value.js';
@@ -44,9 +44,9 @@ export async function importCommand(args: readonly string[] = []): Promise<numbe
     }
     const workspace = await currentWorkspace(options.directory);
     const configured = localStateLocation(options.directory, stateConfiguration, workspace);
-    const { input: location, output, backup } = legacyStateLocations(configured, options.directory, options);
+    const { input: location, output, backup } = await legacyStateLocations(configured, options.directory, options);
     if (location.hcp) await assertHcpLocalExecution(location.hcp);
-    if (options.lock) releaseLock = await acquireStateLocationLock(location, options.lockTimeoutMs, 'import');
+    if (options.lock) releaseLock = await acquireStateWriteLocks(location, output, options.lockTimeoutMs, 'import');
     const stateResult = await readStateLocation(location);
     if (stateResult.diagnostics.length > 0 || !stateResult.state) {
       for (const diagnostic of stateResult.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);

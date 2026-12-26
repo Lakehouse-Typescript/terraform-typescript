@@ -117,6 +117,38 @@ export async function acquireStateLocationLock(
   return acquireLocalStateLock(location.filename, { timeoutMs, operation });
 }
 
+/** Hold both ends of a local -state-out write, with one wait budget. */
+export async function acquireStateWriteLocks(
+  input: LocalStateLocation,
+  output: LocalStateLocation,
+  timeoutMs: number,
+  operation: string,
+): Promise<() => Promise<void>> {
+  if (input.filename === output.filename || !isLocalStateLocation(input)) {
+    return acquireStateLocationLock(input, timeoutMs, operation);
+  }
+
+  // A -> B and B -> A must acquire in the same order, regardless of locale.
+  const [first, second] = input.filename < output.filename ? [input, output] : [output, input];
+  const deadline = performance.now() + timeoutMs;
+  const releaseFirst = await acquireStateLocationLock(first, timeoutMs, operation);
+  let releaseSecond: () => Promise<void>;
+  try {
+    const remaining = Math.max(0, deadline - performance.now());
+    releaseSecond = await acquireStateLocationLock(second, remaining, operation);
+  } catch (error) {
+    await releaseFirst();
+    throw error;
+  }
+  return async () => {
+    try {
+      await releaseSecond();
+    } finally {
+      await releaseFirst();
+    }
+  };
+}
+
 export async function forceUnlockStateLocation(location: LocalStateLocation, lockId: string): Promise<void> {
   if (location.hcp) return forceUnlockHcpState(location.hcp, lockId);
   if (location.s3) return forceUnlockS3State(location.s3, lockId);

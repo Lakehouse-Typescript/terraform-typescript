@@ -41,7 +41,7 @@ import { combineRemovedBlocks, finishRemovedBlocks, prepareRemovedBlocks, type P
 import { currentWorkspace, localStateLocation, stateLocationForBackend, type LocalStateLocation } from '../state/local-backend.js';
 import { isLocalStateLocation, legacyStateLocations, type LegacyStatePaths } from '../state/legacy-paths.js';
 import { normalizeStateAddress, stateAddressDetails } from '../state/move.js';
-import { acquireStateLocationLock, readStateLocation, writeStateLocation } from '../state/backend.js';
+import { acquireStateLocationLock, acquireStateWriteLocks, readStateLocation, writeStateLocation } from '../state/backend.js';
 import { assertHcpLocalExecution } from '../state/hcp-backend.js';
 import { readSavedBackendConfiguration } from '../state/backend-config.js';
 import {
@@ -189,14 +189,14 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
       if (configuration?.diagnostics.length) return printDiagnostics(configuration.diagnostics, jsonUi);
       const configured = native ? stateLocationForBackend(plan.directory, native.backendType, native.backend, workspace)
         : localStateLocation(plan.directory, configuration!, workspace);
-      const { input: location, output, backup } = legacyStateLocations(configured, options.directory, options);
+      const { input: location, output, backup } = await legacyStateLocations(configured, options.directory, options);
       if (location.hcp) await assertHcpLocalExecution(location.hcp);
       if (location.filename !== plan.state_file && !(isLocalStateLocation(location) && isAbsolute(plan.state_file)
         && (options.statePath || plan.legacy_state_path))) {
         throw new PlanningError('Saved plan targets a different state backend than the selected configuration.');
       }
       if (location.hcp && !options.lock) throw new PlanningError('HCP Terraform state writes require locking.');
-      const releaseLock = options.lock ? await acquireStateLocationLock(location, options.lockTimeoutMs, 'apply') : undefined;
+      const releaseLock = options.lock ? await acquireStateWriteLocks(location, output, options.lockTimeoutMs, 'apply') : undefined;
       try {
         const currentState = await readStateLocation(location);
         if (currentState.diagnostics.length || !currentState.state) return printDiagnostics(currentState.diagnostics, jsonUi);
@@ -264,11 +264,11 @@ export async function applyCommand(args: readonly string[] = [], destroy = false
     if (configuration.diagnostics.length) return printDiagnostics(configuration.diagnostics, jsonUi);
     const workspace = await currentWorkspace(plan.directory);
     const configured = localStateLocation(plan.directory, configuration, workspace);
-    const { input: location, output, backup } = legacyStateLocations(configured, options.directory, options);
+    const { input: location, output, backup } = await legacyStateLocations(configured, options.directory, options);
     if (location.hcp) await assertHcpLocalExecution(location.hcp);
     if (location.filename !== plan.state_file) throw new PlanningError('Plan targets a different state backend than the selected configuration.');
     if (location.hcp && !options.lock) throw new PlanningError('HCP Terraform state writes require locking.');
-    const releaseLock = options.lock ? await acquireStateLocationLock(location, options.lockTimeoutMs, 'apply') : undefined;
+    const releaseLock = options.lock ? await acquireStateWriteLocks(location, output, options.lockTimeoutMs, 'apply') : undefined;
     try {
       const stateResult = await readStateLocation(location);
       if (stateResult.diagnostics.length || !stateResult.state) return printDiagnostics(stateResult.diagnostics, jsonUi);
@@ -819,7 +819,7 @@ async function createPlanInPlanningContext(
     item.kind === 'block' && item.type === 'module'));
   const workspace = await currentWorkspace(options.directory);
   const configured = options.stateLocationOverride ?? localStateLocation(options.directory, configuration, workspace);
-  const location = legacyStateLocations(configured, options.directory, options).input;
+  const { input: location } = await legacyStateLocations(configured, options.directory, options);
   if (location.hcp) await assertHcpLocalExecution(location.hcp);
   await prepareLocation(location);
   const stateResult = await readStateLocation(location);

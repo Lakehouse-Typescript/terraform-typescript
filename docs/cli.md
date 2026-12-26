@@ -151,8 +151,11 @@ node dist/cli.js apply -parallelism=4 plan
 
 For local state, `-state=PATH` selects the input file, `-state-out=PATH` selects the
 output file, and `-backup=PATH` selects the backup of the previous output. Use
-`-backup=-` to disable the backup. Saved plans use the state selected when they are
-applied. Remote backends use their configured storage.
+`-backup=-` to disable the backup. When the paths differ, writers lock both input
+and output in a consistent order and share one `-lock-timeout` across those locks.
+The backup path must differ from both state files and their lock files, even with
+`-lock=false`. Saved plans use the state selected when they are applied. Remote
+backends use their configured storage.
 
 ```sh
 node dist/cli.js plan -state=source.tfstate -out=plan

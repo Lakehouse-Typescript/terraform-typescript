@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { hostname } from 'node:os';
-import { copyFile, link, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { constants, copyFile, link, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Block, Body } from '../hcl/ast.js';
 import type { ConfigurationLoadResult } from '../config/loader.js';
@@ -292,6 +292,25 @@ export async function setCurrentWorkspace(rootDirectory: string, workspace: stri
   await writeFile(join(dataDirectory, 'environment'), `${workspace}\n`, 'utf8');
 }
 
+async function backupLocalState(filename: string, backup: string): Promise<void> {
+  await mkdir(dirname(backup), { recursive: true });
+  // Publish a complete copy without writing through an existing link or
+  // truncating the previous backup if the copy fails.
+  const temporary = join(dirname(backup), `.terraform-${randomUUID()}.tmp`);
+  try {
+    await copyFile(filename, temporary, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (isMissingFile(error)) return;
+    throw error;
+  }
+  try {
+    await rename(temporary, backup);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function writeLocalState(
   filename: string,
   source: string,
@@ -299,12 +318,10 @@ export async function writeLocalState(
 ): Promise<void> {
   await mkdir(dirname(filename), { recursive: true });
   if (backupFilename !== null && resolve(backupFilename) !== resolve(filename)) {
-    await mkdir(dirname(backupFilename), { recursive: true });
-    try {
-      await copyFile(filename, backupFilename);
-    } catch (error) {
-      if (!isMissingFile(error)) throw error;
+    if (resolve(backupFilename) === resolve(filename + '.lock')) {
+      throw new Error('The backup path must be different from the state lock path.');
     }
+    await backupLocalState(filename, backupFilename);
   }
   const temporary = `${filename}.${randomUUID()}.tmp`;
   try {

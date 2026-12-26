@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { acquireStateWriteLocks } from '../dist/state/backend.js';
+import { acquireLocalStateLock } from '../dist/state/local-backend.js';
 import { isTerraformPlanArchive } from '../dist/operations/terraform-plan-archive.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -173,4 +175,108 @@ resource "random_id" "counted" {
   const counted = imported.find((resource) => resource.name === 'counted');
   assert.equal(keyed.instances[0].index_key, 'one');
   assert.equal(counted.instances[0].index_key, 0);
+});
+
+test('all local state writers respect a busy output and clean up partial lock acquisition', async (t) => {
+  const path = directory(t);
+  fixture(path);
+  run(path, ['apply', '-auto-approve', '-state=a']);
+  run(path, ['plan', '-state=a', '-out=plan', '-var=value=two']);
+  const source = readFileSync(join(path, 'a'), 'utf8');
+  const output = join(path, 'z');
+  writeFileSync(output, 'previous output');
+  const release = await acquireLocalStateLock(output, { operation: 'apply' });
+  const owner = readFileSync(output + '.lock', 'utf8');
+  try {
+    for (const [command, ...args] of [
+      ['apply', '-auto-approve'], ['apply', '-auto-approve', '-var=value=two'], ['apply', 'plan'],
+      ['refresh'], ['destroy', '-auto-approve'], ['taint', 'terraform_data.item'], ['untaint', 'terraform_data.item'],
+      ['import', 'terraform_data.another', 'id'],
+    ]) {
+      const result = run(path, [command, '-state=a', '-state-out=z', ...args], process.execPath, 1);
+      assert.match(result.stderr, /locked by another operation.*z\.lock/, command);
+      assert.equal(readFileSync(output + '.lock', 'utf8'), owner);
+      assert.equal(readFileSync(output, 'utf8'), 'previous output');
+      assert.equal(readFileSync(join(path, 'a'), 'utf8'), source);
+      assert.equal(existsSync(output + '.backup'), false);
+      assert.equal(existsSync(join(path, 'a.lock')), false);
+    }
+    run(path, ['apply', '-auto-approve', '-lock=false', '-state=a', '-state-out=z']);
+    assert.equal(readFileSync(output + '.lock', 'utf8'), owner);
+    assert.equal(readFileSync(output, 'utf8'), source);
+  } finally {
+    await release();
+  }
+  run(path, ['apply', '-state=a', '-state-out=z', 'plan']);
+  assert.equal(state(path, 'z').outputs.value.value, 'two');
+  assert.equal(readFileSync(join(path, 'a'), 'utf8'), source);
+  assert.equal(existsSync(join(path, 'a.lock')), false);
+  assert.equal(existsSync(output + '.lock'), false);
+});
+
+test('conflicting backup, state, and lock paths never overwrite the input or output', (t) => {
+  const path = directory(t);
+  fixture(path);
+  run(path, ['apply', '-auto-approve', '-state=next.backup']);
+  const source = readFileSync(join(path, 'next.backup'), 'utf8');
+  writeFileSync(join(path, 'next'), 'previous output');
+  for (const args of [
+    ['-state-out=next'], ['-state-out=next', '-backup=./next.backup', '-lock=false'],
+    ['-state-out=next', '-backup=next'], ['-state-out=next', '-backup=next.lock'],
+    ['-state-out=next', '-backup=next.backup.lock'], ['-state-out=next.backup.lock', '-backup=-'],
+  ]) {
+    const result = run(path, ['taint', '-state=next.backup', ...args, 'terraform_data.item'], process.execPath, 1);
+    assert.match(result.stderr, /path must be different/);
+    assert.equal(readFileSync(join(path, 'next.backup'), 'utf8'), source);
+    assert.equal(readFileSync(join(path, 'next'), 'utf8'), 'previous output');
+    assert.equal(existsSync(join(path, 'next.lock')), false);
+    assert.equal(existsSync(join(path, 'next.backup.lock')), false);
+  }
+  run(path, ['taint', '-state=next.backup', '-state-out=next', '-backup=-', 'terraform_data.item']);
+  assert.equal(state(path, 'next').resources[0].instances[0].status, 'tainted');
+  run(path, ['untaint', '-state=next', '-state-out=./next', '-backup=-', 'terraform_data.item']);
+  assert.equal(state(path, 'next').resources[0].instances[0].status, undefined);
+  assert.equal(readFileSync(join(path, 'next.backup'), 'utf8'), source);
+});
+
+test('backup aliases cannot overwrite the input and equivalent output paths lock once', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const path = directory(t);
+  fixture(path);
+  run(path, ['apply', '-auto-approve', '-state=source']);
+  const source = readFileSync(join(path, 'source'), 'utf8');
+  writeFileSync(join(path, 'next'), 'previous output');
+  linkSync(join(path, 'source'), join(path, 'same-inode'));
+  symlinkSync('source', join(path, 'same-file'));
+  symlinkSync('.', join(path, 'alias'), 'dir');
+  for (const backup of ['same-inode', 'same-file', 'alias/source', 'alias/source.lock', 'alias/next.lock']) {
+    const result = run(path, ['taint', '-state=source', '-state-out=next', '-backup=' + backup,
+      'terraform_data.item'], process.execPath, 1);
+    assert.match(result.stderr, /backup path must be different/);
+    assert.equal(readFileSync(join(path, 'source'), 'utf8'), source);
+    assert.equal(readFileSync(join(path, 'next'), 'utf8'), 'previous output');
+  }
+  run(path, ['taint', '-state=source', '-state-out=alias/source', '-backup=-', 'terraform_data.item']);
+  assert.equal(state(path, 'source').resources[0].instances[0].status, 'tainted');
+});
+
+test('opposite state transfers take both locks in the same order and release both on error', async (t) => {
+  const path = directory(t);
+  const a = { workspace: 'default', filename: join(path, 'a') };
+  const z = { workspace: 'default', filename: join(path, 'z') };
+  const held = await acquireStateWriteLocks(z, a, 0, 'reverse');
+  try {
+    for (const item of [a, z]) {
+      assert.equal(state(path, item === a ? 'a.lock' : 'z.lock').Operation, 'reverse');
+      await assert.rejects(acquireLocalStateLock(item.filename), /locked by another operation/);
+    }
+    await assert.rejects(acquireStateWriteLocks(a, z, 0, 'forward'), /a\.lock/);
+    await assert.rejects(acquireStateWriteLocks(z, a, 0, 'reverse'), /a\.lock/);
+    writeFileSync(z.filename + '.lock', '{');
+  } finally {
+    await assert.rejects(held(), SyntaxError);
+  }
+  assert.equal(existsSync(a.filename + '.lock'), false);
+  assert.equal(readFileSync(z.filename + '.lock', 'utf8'), '{');
 });

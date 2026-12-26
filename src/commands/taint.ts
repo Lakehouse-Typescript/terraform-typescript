@@ -3,7 +3,7 @@ import { loadConfiguration } from '../config/loader.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import { currentWorkspace, localStateLocation } from '../state/local-backend.js';
 import { legacyStateLocations } from '../state/legacy-paths.js';
-import { acquireStateLocationLock, readStateLocation, writeStateLocation } from '../state/backend.js';
+import { acquireStateWriteLocks, readStateLocation, writeStateLocation } from '../state/backend.js';
 import { updateStateInstanceStatus, stateInstances } from '../state/statefile.js';
 import { stateAddressDetails } from '../state/move.js';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
@@ -62,13 +62,13 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
 
     const workspace = await currentWorkspace(rootDirectory);
     const configuredLocation = localStateLocation(rootDirectory, configuration, workspace);
-    const { input: stateLocation, output: outputLocation, backup } = legacyStateLocations(configuredLocation, rootDirectory, {
+    const { input: stateLocation, output: outputLocation, backup } = await legacyStateLocations(configuredLocation, rootDirectory, {
       ...(options.statePath === undefined ? {} : { statePath: options.statePath }),
       ...(options.stateOutPath === undefined ? {} : { stateOutPath: options.stateOutPath }),
       backupPath: options.backupEnabled ? options.backupFilename ?? '' : '-',
     });
 
-    if (options.lock) releaseLock = await acquireStateLocationLock(stateLocation, options.lockTimeoutMs, operation);
+    if (options.lock) releaseLock = await acquireStateWriteLocks(stateLocation, outputLocation, options.lockTimeoutMs, operation);
     const result = await readStateLocation(stateLocation);
     if (result.diagnostics.length > 0) {
       for (const diagnostic of result.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
