@@ -389,48 +389,71 @@ export async function acquireLocalStateLock(
   const lockId = randomUUID();
   const startedAt = Date.now();
   await mkdir(dirname(filename), { recursive: true });
-  while (true) {
-    signal?.throwIfAborted();
-    let handle: Awaited<ReturnType<typeof open>>;
+  // Publish complete metadata without ever replacing another owner's lock.
+  // A process killed before link() can leave only an unclaimed temporary file.
+  const temporary = join(dirname(filename), `.terraform-${lockId}.tmp`);
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
     try {
-      handle = await open(lockFilename, 'wx', 0o600);
-    } catch (error) {
-      if (!isAlreadyExists(error)) throw error;
-      if (Date.now() - startedAt >= timeoutMs) {
-        throw new Error(`State is locked by another operation at ${JSON.stringify(lockFilename)}.`);
-      }
-      const remaining = timeoutMs - (Date.now() - startedAt);
-      try {
-        await sleep(Math.min(50, Math.max(1, remaining)), undefined, { signal });
-      } catch (cause) {
-        signal?.throwIfAborted();
-        throw cause;
-      }
-      continue;
-    }
-    try {
-      signal?.throwIfAborted();
-      await handle.writeFile(JSON.stringify({ ID: lockId, Operation: operation, Path: filename, Created: new Date().toISOString(), Host: hostname(), PID: process.pid }));
+      await handle.writeFile(JSON.stringify({
+        ID: lockId, Operation: operation, Path: filename,
+        Created: new Date().toISOString(), Host: hostname(), PID: process.pid,
+      }));
+    } finally {
       await handle.close();
+    }
+    while (true) {
       signal?.throwIfAborted();
+      try {
+        await link(temporary, lockFilename);
+        break;
+      } catch (error) {
+        if (!isAlreadyExists(error)) {
+          if (['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+            throw new Error(`Local state locking requires permission to create hard links in ${JSON.stringify(dirname(filename))}.`, { cause: error });
+          }
+          throw error;
+        }
+        const remaining = timeoutMs - (Date.now() - startedAt);
+        if (remaining <= 0) {
+          throw new Error(`State is locked by another operation at ${JSON.stringify(lockFilename)}.`);
+        }
+        try {
+          await sleep(Math.min(50, Math.max(1, remaining)), undefined, { signal });
+        } catch (cause) {
+          signal?.throwIfAborted();
+          throw cause;
+        }
+      }
+    }
+  } finally {
+    // Cleanup failure must not strand a published lock without a release callback.
+    await unlink(temporary).catch(() => undefined);
+  }
+
+  const release = async () => {
+    let lock: unknown;
+    try {
+      lock = JSON.parse(await readFile(lockFilename, 'utf8')) as unknown;
     } catch (error) {
-      await handle.close().catch(() => undefined);
-      await unlink(lockFilename).catch(() => undefined);
+      if (isMissingFile(error)) return;
       throw error;
     }
-    return async () => {
-      let lock: unknown;
-      try {
-        lock = JSON.parse(await readFile(lockFilename, 'utf8')) as unknown;
-      } catch (error) {
-        if (isMissingFile(error)) return;
-        throw error;
-      }
-      if (typeof lock === 'object' && lock !== null && 'ID' in lock && lock.ID === lockId) {
-        await unlink(lockFilename);
-      }
-    };
+    if (typeof lock === 'object' && lock !== null && 'ID' in lock && lock.ID === lockId) {
+      await unlink(lockFilename);
+    }
+  };
+  if (signal?.aborted) {
+    await release();
+    signal.throwIfAborted();
   }
+
+  // Two concurrent checks of the same ID could otherwise unlink a later owner.
+  let releasing: Promise<void> | undefined;
+  return () => releasing ??= release().catch((error) => {
+    releasing = undefined;
+    throw error;
+  });
 }
 
 function findBackend(configuration: ConfigurationLoadResult):

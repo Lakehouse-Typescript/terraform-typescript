@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { acquireLocalStateLock, forceUnlockLocalState, writeLocalState } from '../dist/state/local-backend.js';
@@ -48,6 +48,97 @@ test('independent processes elect one lock owner and preserve its lock on exit',
   await assert.rejects(forceUnlockLocalState(filename, lock.ID), /ID does not match/);
   await assert.rejects(forceUnlockLocalState(filename, replacement.ID), /still running/);
   await release();
+});
+
+test('a process killed while writing lock metadata cannot block the next owner', async (t) => {
+  const filename = await statePath(t);
+  await assert.rejects(run(filename, `
+    import { open } from 'node:fs/promises';
+    const probe = await open(filename + '.probe', 'wx');
+    await probe.close();
+    Object.getPrototypeOf(probe).writeFile = async function () {
+      await this.write('{');
+      process.kill(process.pid, 'SIGKILL');
+    };
+    await acquireLocalStateLock(filename);
+  `), { signal: 'SIGKILL' });
+  await assert.rejects(readFile(filename + '.lock'), { code: 'ENOENT' });
+  await (await acquireLocalStateLock(filename))();
+});
+
+test('a process killed immediately after publishing a lock leaves a recoverable owner', async (t) => {
+  const filename = await statePath(t);
+  await assert.rejects(run(filename, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { link } = fs;
+    fs.link = async (from, to) => {
+      await link(from, to);
+      if (to === filename + '.lock') process.kill(process.pid, 'SIGKILL');
+    };
+    syncBuiltinESMExports();
+    await acquireLocalStateLock(filename, { operation: 'apply' });
+  `), { signal: 'SIGKILL' });
+  const lock = JSON.parse(await readFile(filename + '.lock', 'utf8'));
+  assert.equal(lock.Operation, 'apply');
+  await forceUnlockLocalState(filename, lock.ID);
+  await (await acquireLocalStateLock(filename))();
+});
+
+test('cancellation during publication releases the new lock and removes the temporary file', async (t) => {
+  const filename = await statePath(t);
+  await run(filename, `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const controller = new AbortController();
+    const reason = new Error('stop');
+    const { link } = fs;
+    fs.link = async (from, to) => {
+      await link(from, to);
+      controller.abort(reason);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(acquireLocalStateLock(filename, { signal: controller.signal }), (error) => error === reason);
+  `);
+  assert.deepEqual(await readdir(dirname(filename)), []);
+});
+
+test('unsupported hard links fail without leaving a lock or temporary file', async (t) => {
+  const filename = await statePath(t);
+  await run(filename, `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    fs.link = async () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }); };
+    syncBuiltinESMExports();
+    await assert.rejects(acquireLocalStateLock(filename), /hard link/i);
+  `);
+  assert.deepEqual(await readdir(dirname(filename)), []);
+});
+
+test('overlapping releases cannot unlink a subsequent owner', async (t) => {
+  const filename = await statePath(t);
+  await run(filename, `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const release = await acquireLocalStateLock(filename);
+    const { unlink } = fs;
+    let unlinks = 0;
+    fs.unlink = async (path) => {
+      if (path === filename + '.lock') unlinks++;
+      await unlink(path);
+    };
+    syncBuiltinESMExports();
+    await Promise.all([release(), release()]);
+    assert.equal(unlinks, 1);
+    const next = await acquireLocalStateLock(filename);
+    await release();
+    await assert.rejects(acquireLocalStateLock(filename), /locked by another/);
+    await next();
+  `);
+  assert.deepEqual(await readdir(dirname(filename)), []);
 });
 
 test('a process killed before rename leaves the previous state recoverable', async (t) => {

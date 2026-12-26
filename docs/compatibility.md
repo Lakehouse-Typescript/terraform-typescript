@@ -397,6 +397,11 @@ include nested state and retain instance keys. The `state push PATH` command val
 state snapshot before updating local, S3, HTTP, GCS, or AzureRM state. It checks lineage
 and serial values, and `-force` enables an intentional overwrite.
 
+Local state locking requires a filesystem that supports hard links. The CLI
+writes the owner details to a private temporary file before linking it to
+the lock path. A process killed during this step can leave a
+`.terraform-<uuid>.tmp` file, which does not block future operations.
+
 For local state on a single host, use the ID in the state file's adjacent
 `.lock` file with `terraform-ts force-unlock LOCK_ID` after a killed apply.
 The command checks the path, host and process ID. It refuses a live, unknown
