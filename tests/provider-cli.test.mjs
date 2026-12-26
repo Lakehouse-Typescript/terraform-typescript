@@ -156,14 +156,14 @@ test('providers reports configuration errors and validates option values', async
   assert.match(runCli(valid, ['providers', '-var'], 1).stderr, /requires a name=value assignment/);
   assert.match(runCli(valid, ['providers', '-var-file='], 1).stderr, /requires a path/);
   assert.match(runCli(valid, ['providers', '-unknown'], 1).stderr, /Unknown providers option/);
-  assert.match(runCli(valid, ['providers', 'first', 'second'], 1).stderr, /Usage: terraform-ts providers/);
+  assert.match(runCli(valid, ['providers', 'first', 'second'], 1).stderr, /Usage: terraform providers/);
 
   const missingModule = directory(t);
   writeFileSync(join(missingModule, 'cli.tfrc'), '');
   writeFileSync(join(missingModule, 'main.tf'), 'module "child" { source = "./child" }\n');
   mkdirSync(join(missingModule, 'child'));
   writeFileSync(join(missingModule, 'child', 'main.tf'), 'output "value" { value = "ready" }\n');
-  assert.match(runCli(missingModule, ['providers'], 1).stderr, /Run terraform-ts init to install all modules/);
+  assert.match(runCli(missingModule, ['providers'], 1).stderr, /Run terraform init to install all modules/);
 
   const invalidState = directory(t);
   writeFileSync(join(invalidState, 'cli.tfrc'), '');
@@ -238,7 +238,7 @@ module "child" { source = var.module_source }
   assert.match(runCli(path, ['get', '-var'], 1).stderr, /requires a name=value assignment/);
   assert.match(runCli(path, ['get', '-var-file'], 1).stderr, /requires a path/);
   assert.match(runCli(path, ['get', '-var-file='], 1).stderr, /requires a path/);
-  assert.match(runCli(path, ['get', 'unexpected'], 1).stderr, /Usage: terraform-ts get/);
+  assert.match(runCli(path, ['get', 'unexpected'], 1).stderr, /Usage: terraform get/);
 });
 
 test('module reports render local nested modules in text and JSON', (t) => {
@@ -253,7 +253,7 @@ test('module reports render local nested modules in text and JSON', (t) => {
   const help = runCli(path, ['modules', '-help']);
   assert.match(help.stdout, /Show declared modules/);
   assert.match(runCli(path, ['modules', '-unknown'], 1).stderr, /Unknown modules option/);
-  assert.match(runCli(path, ['modules', 'unexpected'], 1).stderr, /Usage: terraform-ts modules/);
+  assert.match(runCli(path, ['modules', 'unexpected'], 1).stderr, /Usage: terraform modules/);
 
   const text = runCli(path, ['modules']);
   assert.match(text.stdout, /"outer"\[\.\/outer\]/);
@@ -300,7 +300,7 @@ test('import reports invalid usage and option values before reading configuratio
   const path = directory(t);
   writeFileSync(join(path, 'cli.tfrc'), '');
   for (const [args, message] of [
-    [[], /Usage: terraform-ts import/],
+    [[], /Usage: terraform import/],
     [['-state'], /requires a path/],
     [['-chdir'], /requires a directory/],
     [['-lock-timeout=bad', 'example_item.item', 'id'], /must use ms, s, m, or h/],

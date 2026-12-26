@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { arch, endianness, platform } from 'node:os';
 import { readLockedProviderVersions } from '../providers/schema.js';
 import { TERRAFORM_CORE_VERSION, TERRAFORM_TYPESCRIPT_VERSION } from '../version.js';
@@ -12,7 +13,7 @@ export async function versionCommand(args: readonly string[]): Promise<number> {
   let json = false;
   for (const argument of args) {
     if (argument === '-help' || argument === '--help' || argument === '-h') {
-      process.stdout.write('Usage: terraform-ts version [options]\n\n  Display the implementation version and selected providers.\n\nOptions\n  -json  Output version information as JSON.\n');
+      process.stdout.write(`Usage: ${cliName} version [options]\n\n  Display the implementation version and selected providers.\n\nOptions\n  -json  Output version information as JSON.\n`);
       return 0;
     }
     if (argument === '-no-color' || argument === '--no-color') continue;

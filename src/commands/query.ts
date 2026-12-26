@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { lstat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadQueryConfiguration } from '../config/query-loader.js';
@@ -11,7 +12,7 @@ import { formatValue, isSensitiveMark, sensitiveValuePaths, toJsonText, type Ter
 import { currentWorkspace } from '../state/local-backend.js';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 
-const usage = 'Usage: terraform-ts query [options]\n';
+const usage = `Usage: ${cliName} query [options]\n`;
 
 export async function queryCommand(args: readonly string[]): Promise<number> {
   let json = args.some((arg) => /^(?:--?json)(?:=(?:1|t|T|true|TRUE|True))?$/.test(arg));

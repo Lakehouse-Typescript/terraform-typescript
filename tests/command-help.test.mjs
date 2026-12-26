@@ -26,6 +26,6 @@ test('prints command help before loading configuration', () => {
   const result = spawnSync(process.execPath, [cli, 'plan', '-help'], { encoding: 'utf8', timeout: 30_000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Usage: terraform-ts plan/u);
+  assert.match(result.stdout, /Usage: terraform plan/u);
   assert.equal(result.stderr, '');
 });

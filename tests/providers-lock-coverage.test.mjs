@@ -34,7 +34,7 @@ test('covers providers lock options, configuration loading, and help', async (t)
   const root = withRoot(t);
   writeFileSync(join(root, 'main.tf'), 'this is invalid {');
   assert.equal(await providersLockCommand(['--help'], root), 0);
-  assert.match(output.stdout, /Usage: terraform-ts providers lock/);
+  assert.match(output.stdout, /Usage: terraform providers lock/);
   assert.equal(output.stderr, '');
   const cases = [
     [['-platform'], /requires an OS_ARCH value/],

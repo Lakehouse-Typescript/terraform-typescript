@@ -25,7 +25,9 @@
     "node": ">=22.19"
   },
   "bin": {
-    "terraform-ts": "./dist/cli.js"
+    "terraform": "./dist/cli.js",
+    "terraform-ts": "./dist/cli.js",
+    "terraform-typescript": "./dist/cli.js"
   },
   "exports": {
     "./errors": {

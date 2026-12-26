@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
@@ -22,7 +23,7 @@ export async function fmtCommand(args: readonly string[], kind: FormatKind = 'te
   const options = parseOptions(args, kind);
   if (options.help) {
     process.stdout.write([
-      `Usage: terraform-ts ${kind === 'stacks' ? 'stacks ' : ''}fmt [options] [DIR|FILE ...]`,
+      `Usage: ${cliName} ${kind === 'stacks' ? 'stacks ' : ''}fmt [options] [DIR|FILE ...]`,
       '',
       `Format Terraform ${kind === 'stacks' ? 'Stacks ' : ''}configuration files.`,
       '',

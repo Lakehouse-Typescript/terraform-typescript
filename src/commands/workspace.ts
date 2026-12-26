@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -28,7 +29,7 @@ import { emptyStateSource, readStateFile } from '../state/statefile.js';
 export async function workspaceCommand(args: readonly string[] = []): Promise<number> {
   const [subcommand, ...parameters] = args;
   if (!['list', 'new', 'select', 'delete'].includes(subcommand ?? '')) {
-    process.stderr.write('Usage: terraform-ts workspace <list|new|select|delete|show> [NAME]\n');
+    process.stderr.write(`Usage: ${cliName} workspace <list|new|select|delete|show> [NAME]\n`);
     return 1;
   }
 
@@ -234,7 +235,7 @@ function parseWorkspaceDeleteOptions(args: readonly string[]): { readonly name: 
     else names.push(argument);
   }
   if (names.length !== 1 || !isValidWorkspaceName(names[0]!)) {
-    throw new Error('Usage: terraform-ts workspace delete NAME');
+    throw new Error(`Usage: ${cliName} workspace delete NAME`);
   }
   return { name: names[0]!, force };
 }
@@ -260,7 +261,7 @@ function parseWorkspaceSelectOptions(args: readonly string[]): { readonly name: 
     }
   }
   if (names.length !== 1 || !isValidWorkspaceName(names[0]!)) {
-    throw new Error('Usage: terraform-ts workspace select [-or-create] NAME');
+    throw new Error(`Usage: ${cliName} workspace select [-or-create] NAME`);
   }
   return { name: names[0]!, orCreate };
 }
@@ -311,7 +312,7 @@ function parseWorkspaceNewOptions(args: readonly string[]): {
     }
   }
   if (names.length !== 1 || !isValidWorkspaceName(names[0]!)) {
-    throw new Error('Usage: terraform-ts workspace new [options] NAME');
+    throw new Error(`Usage: ${cliName} workspace new [options] NAME`);
   }
   return {
     name: names[0]!,

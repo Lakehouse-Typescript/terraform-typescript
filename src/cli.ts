@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cliName } from './cli-name.js';
 import { versionCommand } from './commands/version.js';
 import { commandHelp } from './commands/help.js';
 import { parseValidateArguments, validateCommand } from './commands/validate.js';
@@ -111,9 +112,9 @@ if (process.exitCode === 1) {
   process.exitCode = metadataCommand(args);
 } else if (command === 'query') {
   process.exitCode = await queryCommand(args);
-} else if (command === 'help' || command === '-help' || command === '--help') {
+} else if (command === 'help' || command === '-h' || command === '-help' || command === '--help') {
   process.stdout.write([
-    'Usage: terraform-ts <command> [options]',
+    `Usage: ${cliName} <command> [options]`,
     '',
     'Commands:',
     '  version          Show the compatibility target',
@@ -152,8 +153,12 @@ if (process.exitCode === 1) {
     '  providers mirror [options] DIR  Create a local provider mirror',
     '  providers schema -json         Show installed provider schemas',
     '',
+    'Global options:',
+    '  -h, --help      Show this help',
+    '  --version       Print the version',
+    '',
   ].join('\n'));
 } else {
-  process.stderr.write(`Unknown command: ${command}\nRun terraform-ts help for available commands.\n`);
+  process.stderr.write(`Unknown command: ${command}\nRun ${cliName} help for available commands.\n`);
   process.exitCode = 1;
 }

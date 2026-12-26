@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
@@ -28,7 +29,7 @@ export async function importCommand(args: readonly string[] = []): Promise<numbe
   let releaseLock: (() => Promise<void>) | undefined;
   try {
     const options = parseImportOptions(args);
-    if (options.positional.length !== 2) throw new Error('Usage: terraform-ts import [options] ADDRESS ID');
+    if (options.positional.length !== 2) throw new Error(`Usage: ${cliName} import [options] ADDRESS ID`);
     const [address, id] = options.positional as [string, string];
     const configuration = await loadConfiguration(options.configurationDirectory);
     if (configuration.diagnostics.length > 0) {

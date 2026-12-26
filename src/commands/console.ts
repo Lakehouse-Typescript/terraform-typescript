@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
@@ -239,7 +240,7 @@ function isHelpRequest(args: readonly string[]): boolean {
 
 function consoleUsage(): string {
   return [
-    'Usage: terraform-ts console [options]',
+    `Usage: ${cliName} console [options]`,
     '',
     'Evaluate Terraform expressions against the current state or a new plan.',
     'The console leaves state unchanged.',

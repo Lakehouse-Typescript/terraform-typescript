@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 type HelpOption = readonly [string, string];
 
 interface CommandHelp {
@@ -149,6 +150,6 @@ export function commandHelp(command: string, args: readonly string[]): string | 
   const help = nested ?? (Object.hasOwn(commands, command) ? commands[command] : undefined);
   if (!help || !helpFlag(nested ? args.slice(1) : args)) return undefined;
   const options = help.options?.map(([name, description]) => `  ${name.padEnd(32)} ${description}`).join('\n');
-  return `Usage: terraform-ts ${key}${help.arguments ? ' ' + help.arguments : ''} [options]\n\n${help.description}\n`
+  return `Usage: ${cliName} ${key}${help.arguments ? ' ' + help.arguments : ''} [options]\n\n${help.description}\n`
     + (options ? `\nOptions\n${options}\n` : '');
 }

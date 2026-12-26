@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { resolve, relative, sep } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
@@ -21,7 +22,7 @@ export async function getCommand(args: readonly string[] = [], launchDirectory =
     const options = parseGetOptions(args, process.cwd(), launchDirectory);
     if (options.help) {
       process.stdout.write([
-        'Usage: terraform-ts get [options]',
+        `Usage: ${cliName} get [options]`,
         '',
         'Download and install modules used by the current configuration.',
         '',
@@ -107,7 +108,7 @@ function parseGetOptions(args: readonly string[], directory: string, launchDirec
     } else if (argument.startsWith('-')) {
       throw new Error(`Unknown get option ${JSON.stringify(argument)}.`);
     } else {
-      throw new Error('Usage: terraform-ts get [options]');
+      throw new Error(`Usage: ${cliName} get [options]`);
     }
   }
 

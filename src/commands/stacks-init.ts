@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { arch, platform } from 'node:os';
 import type { Diagnostic } from '../hcl/diagnostic.js';
 import { installProviderRequirements, lockProviderRequirements } from '../providers/registry.js';
@@ -21,7 +22,7 @@ export async function stacksInitCommand(
   try {
     for (const argument of args) {
       if (['-help', '--help', '-h', '-usage'].includes(argument)) {
-        output.stdout('Usage: terraform-ts stacks init [options]\n\n  -upgrade  Select the latest compatible versions\n  -json     Emit machine-readable output\n');
+        output.stdout(`Usage: ${cliName} stacks init [options]\n\n  -upgrade  Select the latest compatible versions\n  -json     Emit machine-readable output\n`);
         return 0;
       }
       if (argument === '-json' || argument === '-json=true') json = true;

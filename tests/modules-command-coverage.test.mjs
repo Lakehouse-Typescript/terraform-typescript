@@ -35,8 +35,8 @@ test('renders module command help and validates option forms', (t) => {
     [['-var-file='], /requires a path/],
     [['-var=bad'], /name=value/],
     [['-unknown'], /Unknown modules option/],
-    [['unexpected'], /Usage: terraform-ts modules/],
-    [['--', '-help'], /Usage: terraform-ts modules/],
+    [['unexpected'], /Usage: terraform modules/],
+    [['--', '-help'], /Usage: terraform modules/],
   ];
   for (const [args, message] of cases) assert.match(run(directory, args, 1).stderr, message, args.join(' '));
 });

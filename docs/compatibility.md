@@ -227,9 +227,9 @@ Existing configurations can use `dynamodb_table` for state locking and checksum
 consistency; native S3 and DynamoDB locks can run together. AWS credentials can come
 from backend settings, shared profiles, assumed roles, or the AWS SDK credential chain.
 Complete a partial backend configuration with
-`terraform-ts init -backend-config=backend.hcl` or `-backend-config=NAME=VALUE`;
+`terraform init -backend-config=backend.hcl` or `-backend-config=NAME=VALUE`;
 initialized settings are reused by later commands. Use
-`terraform-ts init -migrate-state` to copy existing workspace state to a new backend.
+`terraform init -migrate-state` to copy existing workspace state to a new backend.
 Add `-force-copy` to confirm migration in noninteractive runs; the source state remains
 available after the copy.
 
@@ -371,12 +371,12 @@ terraform {
 }
 ```
 
-Run `terraform-ts login` and `terraform-ts init` to connect. Cloud workspace mappings
+Run `terraform login` and `terraform init` to connect. Cloud workspace mappings
 also support tag lists, tag maps, and a project name. Set `TF_WORKSPACE` to select a
 tagged workspace during initialization. A `remote` backend can map workspaces by name or
 prefix. State updates use HCP workspace locks, and an upload requiring recovery leaves
 the workspace locked. After reviewing the latest state, use
-`terraform-ts force-unlock -force ORGANIZATION/WORKSPACE` to release the lock.
+`terraform force-unlock -force ORGANIZATION/WORKSPACE` to release the lock.
 
 Remote runs upload the configuration root, respecting `.terraformignore`. Use
 `plan -out=plan` to save a remote run bookmark and `apply plan` to approve that run. Use

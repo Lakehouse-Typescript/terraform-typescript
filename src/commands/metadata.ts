@@ -1,16 +1,17 @@
+import { cliName } from '../cli-name.js';
 import { functionMetadata } from '../runtime/function-metadata.js';
 
-const usage = 'Usage: terraform-ts metadata functions -json\n';
+const usage = `Usage: ${cliName} metadata functions -json\n`;
 
 export function metadataCommand(args: readonly string[]): number {
   const [command, ...options] = args;
   if (command === '-help' || command === '--help' || command === 'help') {
-    process.stdout.write('Usage: terraform-ts metadata <command> [options]\n\nCommands:\n  functions  Show function signatures and descriptions\n');
+    process.stdout.write(`Usage: ${cliName} metadata <command> [options]\n\nCommands:\n  functions  Show function signatures and descriptions\n`);
     return 0;
   }
   if (command !== 'functions') {
     process.stderr.write(command ? `Unknown metadata command ${JSON.stringify(command)}.\n` : 'A metadata command is required.\n');
-    process.stderr.write('Usage: terraform-ts metadata <command> [options]\n');
+    process.stderr.write(`Usage: ${cliName} metadata <command> [options]\n`);
     return 1;
   }
   let json = false;

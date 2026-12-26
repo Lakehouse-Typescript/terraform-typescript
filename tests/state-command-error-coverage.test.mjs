@@ -98,13 +98,13 @@ test('state identities accepts help and reports invalid identity JSON', (t) => {
   const directory = fixture(t);
   const help = run(directory, ['state', 'identities', '--help']);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Usage: terraform-ts state identities/);
+  assert.match(help.stdout, /Usage: terraform state identities/);
   const shortHelp = run(directory, ['state', 'identities', '-help']);
   assert.equal(shortHelp.status, 0);
-  assert.match(shortHelp.stdout, /Usage: terraform-ts state identities/);
+  assert.match(shortHelp.stdout, /Usage: terraform state identities/);
   const directHandlerHelp = runStateHandler(directory, ['identities', '--help']);
   assert.equal(directHandlerHelp.status, 0);
-  assert.match(directHandlerHelp.stdout, /Usage: terraform-ts state identities/);
+  assert.match(directHandlerHelp.stdout, /Usage: terraform state identities/);
 
   writeFileSync(join(directory, 'terraform.tfstate'), JSON.stringify({
     version: 4,

@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
@@ -79,7 +80,7 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
     const current = matchingInstances.find((entry) => entry.instance.deposed === undefined);
     if (!current) {
       if (matchingInstances.some((entry) => entry.instance.deposed !== undefined)) {
-        throw new Error(`Resource instance ${address} is currently part-way through a create_before_destroy replacement action. Run "terraform-ts apply" to complete its replacement before changing its taint.`);
+        throw new Error(`Resource instance ${address} is currently part-way through a create_before_destroy replacement action. Run "${cliName} apply" to complete its replacement before changing its taint.`);
       }
       if (options.allowMissing) {
         process.stderr.write(`Warning: No such resource instance\n\nResource instance ${address} was not found, but this is not an error because -allow-missing was set.\n`);
@@ -88,7 +89,7 @@ async function changeResourceTaint(args: readonly string[], tainted: boolean): P
       if (state.resources.length === 0) {
         throw new Error('The state currently contains no resource instances whatsoever. This may occur if the configuration has never been applied or if it has recently been destroyed.');
       }
-      throw new Error(`There is no resource instance in the state with the address ${address}. If the resource configuration has just been added, run "terraform-ts apply" once to create the corresponding instance before changing its taint.`);
+      throw new Error(`There is no resource instance in the state with the address ${address}. If the resource configuration has just been added, run "${cliName} apply" once to create the corresponding instance before changing its taint.`);
     }
     if (!tainted && current.instance.status !== 'tainted') {
       throw new Error(`Resource instance ${address} is not currently tainted, and so it cannot be untainted.`);
@@ -194,7 +195,7 @@ function parseTaintOptions(args: readonly string[], operation: 'taint' | 'untain
       addresses.push(argument);
     }
   }
-  if (!help && addresses.length !== 1) throw new Error(`Usage: terraform-ts ${operation} [options] ADDRESS`);
+  if (!help && addresses.length !== 1) throw new Error(`Usage: ${cliName} ${operation} [options] ADDRESS`);
   return {
     address: addresses[0] ?? '',
     allowMissing,
@@ -214,7 +215,7 @@ function taintHelp(operation: 'taint' | 'untaint'): string {
     ? 'Mark a resource instance for replacement in a future plan.'
     : 'Remove the tainted status from a resource instance.';
   return [
-    `Usage: terraform-ts ${operation} [options] ADDRESS`,
+    `Usage: ${cliName} ${operation} [options] ADDRESS`,
     '',
     description,
     '',

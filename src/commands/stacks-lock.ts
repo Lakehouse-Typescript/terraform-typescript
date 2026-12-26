@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { arch, platform } from 'node:os';
@@ -121,7 +122,7 @@ export async function stacksProvidersLockCommand(
     for (let index = 0; index < args.length; index += 1) {
       const argument = args[index]!;
       if (argument === '-help' || argument === '--help' || argument === '-usage') {
-        output.stdout('Usage: terraform-ts stacks providers-lock [options]\n\n  -platform=OS_ARCH  Add a target platform (repeatable)\n  -json              Emit machine-readable output\n');
+        output.stdout(`Usage: ${cliName} stacks providers-lock [options]\n\n  -platform=OS_ARCH  Add a target platform (repeatable)\n  -json              Emit machine-readable output\n`);
         return 0;
       }
       if (argument === '-json' || argument === '-json=true') json = true;

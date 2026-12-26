@@ -40,14 +40,14 @@ test('parses provider mirror options and displays help without a target', async 
     '-literal-target',
   ]);
   assert.equal(help.result, 0);
-  assert.match(help.output, /Usage: terraform-ts providers mirror/);
+  assert.match(help.output, /Usage: terraform providers mirror/);
   assert.equal(runMirrorCommand(['--help']).result, 0);
 });
 
 test('reports missing targets and invalid provider mirror options', async () => {
   const cases = [
-    [[], /Usage: terraform-ts providers mirror/],
-    [['one', 'two'], /Usage: terraform-ts providers mirror/],
+    [[], /Usage: terraform providers mirror/],
+    [['one', 'two'], /Usage: terraform providers mirror/],
     [['-platform'], /requires an OS_ARCH value/],
     [['-platform=linux-amd64'], /OS_ARCH format/],
     [['-lock-file'], /accepts true or false/],

@@ -2,7 +2,7 @@
 
 ## Plan infrastructure
 
-- Read HCL configurations and validate the project with `terraform-ts validate`.
+- Read HCL configurations and validate the project with `terraform validate`.
 - Review a plan and apply it locally using the built-in `terraform_data` resource.
 
 ## Install modules and providers

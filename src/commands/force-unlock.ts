@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { createInterface } from 'node:readline/promises';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
@@ -8,7 +9,7 @@ import { currentWorkspace, localStateLocation } from '../state/local-backend.js'
 export async function forceUnlockCommand(args: readonly string[] = []): Promise<number> {
   try {
     const options = parseOptions(args);
-    if (!options.lockId) throw new Error('Usage: terraform-ts force-unlock [-force] LOCK_ID');
+    if (!options.lockId) throw new Error(`Usage: ${cliName} force-unlock [-force] LOCK_ID`);
     const root = resolve(process.cwd());
     const configuration = await loadConfiguration(root);
     if (configuration.diagnostics.length > 0) {
@@ -44,7 +45,7 @@ function parseOptions(args: readonly string[]): { readonly lockId?: string; read
     } else if (lockId === undefined) {
       lockId = argument;
     } else {
-      throw new Error('Usage: terraform-ts force-unlock [-force] LOCK_ID');
+      throw new Error(`Usage: ${cliName} force-unlock [-force] LOCK_ID`);
     }
   }
   return { ...(lockId ? { lockId } : {}), force };

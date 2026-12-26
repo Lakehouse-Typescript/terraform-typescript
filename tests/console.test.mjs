@@ -101,7 +101,7 @@ test('console reports expression diagnostics and parses separate option values',
 
   const ignoredHelpValue = run(['console', '-var', '-help']);
   assert.equal(ignoredHelpValue.status, 1);
-  assert.doesNotMatch(ignoredHelpValue.stdout, /Usage: terraform-ts console/);
+  assert.doesNotMatch(ignoredHelpValue.stdout, /Usage: terraform console/);
   const missingValue = run(['console', '-var']);
   assert.equal(missingValue.status, 1);
   assert.match(missingValue.stderr, /requires a value/);

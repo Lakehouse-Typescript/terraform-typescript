@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { credentialForHost, loadTerraformCliConfiguration } from '../providers/cli-config.js';
 import { parseStateFile, renderJson } from './statefile.js';
@@ -251,7 +252,7 @@ async function connection(client: HcpServiceClient): Promise<{ readonly base: UR
       const { hostname: host, token: configured } = client.settings;
       const cli = await loadTerraformCliConfiguration(process.cwd(), process.cwd(), { ignoreProviderInstallation: true });
       const token = configured ?? await credentialForHost(cli, host);
-      if (!token) throw new Error('No HCP Terraform credential is configured for ' + host + '. Run terraform-ts login ' + host + '.');
+      if (!token) throw new Error('No HCP Terraform credential is configured for ' + host + `. Run ${cliName} login ` + host + '.');
       const discovery = new URL('https://' + host + '/.well-known/terraform.json');
       const { response, url } = await followSecureRedirects(discovery, discovery.origin, token);
       if (!response.ok) throw new Error('HCP Terraform service discovery failed with HTTP ' + response.status + '.');

@@ -29,7 +29,7 @@ test('parses import option forms, state paths, variables, and every timeout unit
     '-var', 'first=1', '-var=second="two"', '-var-file', 'first.tfvars', '-var-file=second.tfvars',
     '-no-color', '-input=false', '-input=true',
   ], directory);
-  assert.match(error, /Usage: terraform-ts import/);
+  assert.match(error, /Usage: terraform import/);
 });
 
 test('rejects incomplete and unsupported import options with focused errors', (t) => {

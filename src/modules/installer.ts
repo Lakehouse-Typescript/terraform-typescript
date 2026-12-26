@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { createWriteStream } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -262,10 +263,10 @@ export async function selectInstalledTestModule(
   const entries = await readModulesManifest(join(dataDirectory, 'modules', 'modules.json'));
   const entry = entries.get(manifestPrefix);
   if (!entry || entry.Source !== source) {
-    throw new Error(`Test module ${JSON.stringify(manifestPrefix)} is not installed for the current source. Run terraform-ts init.`);
+    throw new Error(`Test module ${JSON.stringify(manifestPrefix)} is not installed for the current source. Run ${cliName} init.`);
   }
   const moduleDirectory = manifestDirectory(rootDirectory, entry.Dir);
-  if (!await isDirectory(moduleDirectory)) throw new Error(`The installed test module ${JSON.stringify(manifestPrefix)} is missing. Run terraform-ts init.`);
+  if (!await isDirectory(moduleDirectory)) throw new Error(`The installed test module ${JSON.stringify(manifestPrefix)} is missing. Run ${cliName} init.`);
   return { directory: moduleDirectory, manifestPrefix };
 }
 
@@ -455,11 +456,11 @@ export async function loadInstalledModuleTree(
       const manifestKey = options.manifestPrefix ? `${options.manifestPrefix}.${address}` : address;
       const manifestEntry = installedModules.get(manifestKey);
       if (!manifestEntry || manifestEntry.Source !== source) {
-        throw new Error(`Module ${JSON.stringify(address)} is not installed for the current source. Run terraform-ts init to install all modules required by this configuration.`);
+        throw new Error(`Module ${JSON.stringify(address)} is not installed for the current source. Run ${cliName} init to install all modules required by this configuration.`);
       }
       const moduleDirectory = manifestDirectory(rootDirectory, manifestEntry.Dir);
       if (!await isDirectory(moduleDirectory)) {
-        throw new Error(`Module ${JSON.stringify(address)} is missing from the installed module directory. Run terraform-ts init to install all modules required by this configuration.`);
+        throw new Error(`Module ${JSON.stringify(address)} is missing from the installed module directory. Run ${cliName} init to install all modules required by this configuration.`);
       }
       const canonicalDirectory = await realpath(moduleDirectory);
       if (ancestorDirectories.has(canonicalDirectory)) {
@@ -1146,7 +1147,7 @@ async function readModulesManifest(filename: string): Promise<Map<string, Module
   try {
     parsed = JSON.parse(source) as unknown;
   } catch (error) {
-    throw new Error(`Could not parse ${filename}. Run terraform-ts init to rebuild the module cache manifest.`, { cause: error });
+    throw new Error(`Could not parse ${filename}. Run ${cliName} init to rebuild the module cache manifest.`, { cause: error });
   }
   const root = asRecord(parsed, `Module cache manifest ${filename} must contain an object.`);
   if (!Array.isArray(root.Modules)) throw new Error(`Module cache manifest ${filename} has no Modules list.`);

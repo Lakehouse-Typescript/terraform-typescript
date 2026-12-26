@@ -97,15 +97,15 @@ test('creates, selects, lists, copies, and deletes local workspaces', (t) => {
 
 test('validates workspace names and command options', (t) => {
   const directory = fixture(t);
-  assert.match(run(directory, ['workspace'], 1).stderr, /Usage: terraform-ts workspace/);
+  assert.match(run(directory, ['workspace'], 1).stderr, /Usage: terraform workspace/);
   assert.match(run(directory, ['workspace', 'select'], 1).stderr,
-    /Usage: terraform-ts workspace select/);
+    /Usage: terraform workspace select/);
   assert.match(run(directory, ['workspace', 'select', '-or-create=maybe', 'new'], 1).stderr,
     /-or-create accepts true or false/);
   assert.match(run(directory, ['workspace', 'select', '-unknown', 'new'], 1).stderr,
     /Unknown workspace select option/);
   assert.match(run(directory, ['workspace', 'new', 'bad name'], 1).stderr,
-    /Usage: terraform-ts workspace new/);
+    /Usage: terraform workspace new/);
   assert.match(run(directory, ['workspace', 'new', '-lock=maybe', 'new'], 1).stderr,
     /-lock accepts true or false/);
   assert.match(run(directory, ['workspace', 'new', '-lock-timeout=invalid', 'new'], 1).stderr,
@@ -121,11 +121,11 @@ test('validates workspace names and command options', (t) => {
   assert.match(run(directory, ['workspace', 'new', '-lock-timeout=10000000000000000h', 'too-long'], 1).stderr,
     /too large or precise/);
   assert.match(run(directory, ['workspace', 'delete'], 1).stderr,
-    /Usage: terraform-ts workspace delete NAME/);
+    /Usage: terraform workspace delete NAME/);
   assert.match(run(directory, ['workspace', 'delete', 'bad name'], 1).stderr,
-    /Usage: terraform-ts workspace delete NAME/);
+    /Usage: terraform workspace delete NAME/);
   assert.match(run(directory, ['workspace', 'invalid'], 1).stderr,
-    /Usage: terraform-ts workspace/);
+    /Usage: terraform workspace/);
 });
 
 test('reports workspace configuration diagnostics', (t) => {

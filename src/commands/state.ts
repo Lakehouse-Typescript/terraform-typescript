@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { readFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ export async function stateCommand(args: readonly string[] = []): Promise<number
   const [subcommand, ...parameters] = args;
   if (subcommand !== 'identities' && subcommand !== 'list' && subcommand !== 'pull' && subcommand !== 'push' && subcommand !== 'show'
     && subcommand !== 'rm' && subcommand !== 'mv' && subcommand !== 'replace-provider') {
-    process.stderr.write('Usage: terraform-ts state <identities|list|pull|push|show|rm|mv|replace-provider> [ARGS...]\n');
+    process.stderr.write(`Usage: ${cliName} state <identities|list|pull|push|show|rm|mv|replace-provider> [ARGS...]\n`);
     return 1;
   }
   if (subcommand === 'show' && (parameters.includes('-help') || parameters.includes('--help'))) {
@@ -99,7 +100,7 @@ async function stateShowCommand(
   try {
     const showOptions = parseStateShowOptions(args);
     options = showOptions;
-    if (!showOptions.address) throw new Error('Usage: terraform-ts state show [options] ADDRESS');
+    if (!showOptions.address) throw new Error(`Usage: ${cliName} state show [options] ADDRESS`);
     const location = showOptions.statePath === undefined
       ? localStateLocation(rootDirectory, configuration, await currentWorkspace(rootDirectory))
       : { workspace: 'default', filename: resolve(rootDirectory, showOptions.statePath) };
@@ -119,7 +120,7 @@ async function stateShowCommand(
         process.stdout.write(`${renderStateShowDiagnostics([{
           severity: 'error',
           summary: 'State file not found',
-          detail: 'The state file does not exist. Run "terraform-ts apply" to create state before showing a resource.',
+          detail: `The state file does not exist. Run "${cliName} apply" to create state before showing a resource.`,
         }])}\n`);
         return 1;
       }
@@ -130,7 +131,7 @@ async function stateShowCommand(
     const entry = stateInstances(state).find((instance) =>
       instance.address === showOptions.address && instance.instance.deposed === undefined);
     if (!entry) {
-      const detail = 'This command requires an address that references one specific instance. To view available instances, use "terraform-ts state list" and modify the address to reference a single instance.';
+      const detail = `This command requires an address that references one specific instance. To view available instances, use "${cliName} state list" and modify the address to reference a single instance.`;
       if (showOptions.json) {
         process.stdout.write(`${renderStateShowDiagnostics([{
           severity: 'error',
@@ -145,7 +146,7 @@ async function stateShowCommand(
 
     const schema = await stateShowProviderSchema(rootDirectory, entry.resource);
     if (schema && entry.instance.schemaVersion !== BigInt(schema.version)) {
-      throw new Error(`State for ${entry.address} uses schema version ${entry.instance.schemaVersion}, but the installed provider uses version ${schema.version}. Run "terraform-ts apply" to upgrade the saved state before showing this resource.`);
+      throw new Error(`State for ${entry.address} uses schema version ${entry.instance.schemaVersion}, but the installed provider uses version ${schema.version}. Run "${cliName} apply" to upgrade the saved state before showing this resource.`);
     }
     const value = schema ? stateShowTypedValue(entry.resource, entry.instance, schema)
       : entry.instance.attributes?.kind === 'object'
@@ -184,7 +185,7 @@ async function stateShowProviderSchema(
   const lockedVersions = await readLockedProviderVersions(rootDirectory);
   const installed = await findVerifiedInstalledProvider(rootDirectory, source, lockedVersions.get(source));
   if (!installed) {
-    throw new Error(`Provider ${JSON.stringify(source)} is not installed. Run "terraform-ts init" to install its schema before showing ${resource.type}.${resource.name}.`);
+    throw new Error(`Provider ${JSON.stringify(source)} is not installed. Run "${cliName} init" to install its schema before showing ${resource.type}.${resource.name}.`);
   }
 
   const plugin = await startProviderPlugin(installed.executable);
@@ -275,7 +276,7 @@ function parseStateShowOptions(args: readonly string[]): StateShowOptions {
 }
 
 function stateShowHelp(): string {
-  return 'Usage: terraform-ts state show [options] ADDRESS\n\nOptions:\n  -state=PATH  Read a local state file\n  -json        Display the resource in machine-readable JSON\n  -no-color    Disable terminal formatting\n';
+  return `Usage: ${cliName} state show [options] ADDRESS\n\nOptions:\n  -state=PATH  Read a local state file\n  -json        Display the resource in machine-readable JSON\n  -no-color    Disable terminal formatting\n`;
 }
 
 function stateShowResource(
@@ -428,7 +429,7 @@ async function stateIdentitiesCommand(
 ): Promise<number> {
   try {
     if (args.includes('-help') || args.includes('--help')) {
-      process.stdout.write('Usage: terraform-ts state identities [options] -json [address...]\n');
+      process.stdout.write(`Usage: ${cliName} state identities [options] -json [address...]\n`);
       return 0;
     }
     const options = parseStateFilterOptions(args, true);
@@ -647,7 +648,7 @@ function parseStateReplaceProviderOptions(args: readonly string[], rootDirectory
     }
   }
   if (providers.length !== 2) {
-    throw new Error('Usage: terraform-ts state replace-provider [options] FROM_PROVIDER_FQN TO_PROVIDER_FQN');
+    throw new Error(`Usage: ${cliName} state replace-provider [options] FROM_PROVIDER_FQN TO_PROVIDER_FQN`);
   }
   return {
     autoApprove,
@@ -725,7 +726,7 @@ async function removeStateCommand(location: import('../state/local-backend.js').
   let releaseLock: (() => Promise<void>) | undefined;
   try {
     const options = parseStateRmOptions(args);
-    if (options.addresses.length === 0) throw new Error('Usage: terraform-ts state rm [options] ADDRESS...');
+    if (options.addresses.length === 0) throw new Error(`Usage: ${cliName} state rm [options] ADDRESS...`);
     if (isLocalStateLocation(location) && options.backupFilename && resolve(options.backupFilename) === resolve(filename)) {
       throw new Error('The backup path must be different from the state file path.');
     }
@@ -773,7 +774,7 @@ async function moveStateCommand(location: import('../state/local-backend.js').Lo
   let releaseLock: (() => Promise<void>) | undefined;
   try {
     const options = parseStateMvOptions(args);
-    if (options.addresses.length !== 2) throw new Error('Usage: terraform-ts state mv [options] SOURCE DESTINATION');
+    if (options.addresses.length !== 2) throw new Error(`Usage: ${cliName} state mv [options] SOURCE DESTINATION`);
     if (isLocalStateLocation(location) && options.backupFilename && resolve(options.backupFilename) === resolve(filename)) {
       throw new Error('The backup path must be different from the state file path.');
     }
@@ -943,17 +944,17 @@ function parseStatePushOptions(args: readonly string[]): StatePushOptions {
       if (!value) throw new Error('Option -backup requires a path.');
       backupFilename = resolve(value);
     } else if (argument === '-') {
-      if (path !== undefined) throw new Error('Usage: terraform-ts state push [options] PATH');
+      if (path !== undefined) throw new Error(`Usage: ${cliName} state push [options] PATH`);
       path = argument;
     } else if (argument.startsWith('-')) {
       throw new Error(`Unknown state push option ${JSON.stringify(argument)}.`);
     } else if (path === undefined) {
       path = argument;
     } else {
-      throw new Error('Usage: terraform-ts state push [options] PATH');
+      throw new Error(`Usage: ${cliName} state push [options] PATH`);
     }
   }
-  if (!path) throw new Error('Usage: terraform-ts state push [options] PATH');
+  if (!path) throw new Error(`Usage: ${cliName} state push [options] PATH`);
   return { path, force, lock, lockTimeoutMs, ...(backupFilename ? { backupFilename } : {}) };
 }
 

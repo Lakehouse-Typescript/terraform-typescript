@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
@@ -30,7 +31,7 @@ export async function providersCommand(args: readonly string[] = []): Promise<nu
     const options = parseProvidersOptions(args);
     if (options.help) {
       process.stdout.write([
-        'Usage: terraform-ts providers [options] [DIR]',
+        `Usage: ${cliName} providers [options] [DIR]`,
         '',
         'Show provider requirements from the configuration and current state.',
         '',
@@ -139,7 +140,7 @@ function parseProvidersOptions(args: readonly string[]): ProvidersOptions {
     } else if (positionalDirectory === undefined) {
       positionalDirectory = argument;
     } else {
-      throw new Error('Usage: terraform-ts providers [options] [DIR]');
+      throw new Error(`Usage: ${cliName} providers [options] [DIR]`);
     }
   }
 

@@ -24,7 +24,7 @@ test('state commands validate show, list, identities, and mutation option forms'
   assert.match(run(directory, ['state', 'show', '-state=']).stderr, /Option -state requires a path/);
   assert.match(run(directory, ['state', 'show', '-unknown']).stderr, /Unknown state show option/);
   assert.match(JSON.parse(run(directory, ['state', 'show', '-json']).stdout).diagnostics[0].detail,
-    /Usage: terraform-ts state show/);
+    /Usage: terraform state show/);
   assert.match(run(directory, ['state', 'show', '--', 'terraform_data.a', 'terraform_data.b']).stderr,
     /exactly one resource instance address/);
 
@@ -50,7 +50,7 @@ test('state commands validate show, list, identities, and mutation option forms'
   assert.match(run(directory, ['state', 'push', '-backup=']).stderr, /Option -backup requires a path/);
   assert.match(run(directory, ['state', 'push', '-backup']).stderr, /Option -backup requires a path/);
   assert.match(run(directory, ['state', 'push', '-lock-timeout']).stderr, /Option -lock-timeout requires a duration/);
-  assert.match(run(directory, ['state', 'push', '-', '-'], undefined).stderr, /Usage: terraform-ts state push/);
+  assert.match(run(directory, ['state', 'push', '-', '-'], undefined).stderr, /Usage: terraform state push/);
   assert.match(run(directory, ['state', 'rm', '-backup']).stderr, /Option -backup requires a path/);
   assert.match(run(directory, ['state', 'rm', '-backup=']).stderr, /Option -backup requires a path/);
   assert.match(run(directory, ['state', 'mv', '-backup']).stderr, /Option -backup requires a path/);

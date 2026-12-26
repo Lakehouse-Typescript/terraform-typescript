@@ -140,7 +140,7 @@ test('state reads list, show, identities, and pull provider state', { skip: proc
   assert.match(run(directory, ['state', 'show', '-json', 'example_item.missing'], 1).stdout, /No instance found for the given address/);
   assert.match(run(directory, ['state', 'show', 'example_item.missing'], 1).stderr, /No instance found for address/);
   assert.match(run(directory, ['state', 'show', 'example_item.item', 'other'], 1).stderr, /exactly one resource instance/);
-  assert.match(run(directory, ['state', 'show', '-help']).stdout, /Usage: terraform-ts state show/);
+  assert.match(run(directory, ['state', 'show', '-help']).stdout, /Usage: terraform state show/);
   assert.match(run(directory, ['state', 'show', 'example_item.item'], 0, undefined,
     { TF_IDENTITY_FIXTURE_SCHEMA_WARNING: '1' }).stderr, /Fixture schema warning/);
   assert.match(run(directory, ['state', 'show', 'example_item.item'], 0, undefined,
@@ -157,7 +157,7 @@ test('state reads list, show, identities, and pull provider state', { skip: proc
   writeFileSync(join(directory, 'schema-mismatch.tfstate'), JSON.stringify(schemaMismatch));
   assert.match(run(directory, ['state', 'show', '-state=schema-mismatch.tfstate', 'example_item.item'], 1).stderr,
     /uses schema version 1/);
-  assert.match(run(directory, ['state', 'unknown'], 1).stderr, /Usage: terraform-ts state/);
+  assert.match(run(directory, ['state', 'unknown'], 1).stderr, /Usage: terraform state/);
 });
 
 test('state show and pull report missing and malformed local state', { skip: process.platform === 'win32' }, (t) => {
@@ -462,14 +462,14 @@ test('state rm, push, and provider replacement preserve snapshots and backups', 
   assert.equal(JSON.parse(readFileSync(join(directory, 'aliased.tfstate'), 'utf8')).resources[0].provider,
     'module.child.provider["registry.terraform.io/example/replacement"].alias');
 
-  assert.match(run(directory, ['state', 'rm'], 1).stderr, /requires.*ADDRESS|Usage: terraform-ts state rm/);
+  assert.match(run(directory, ['state', 'rm'], 1).stderr, /requires.*ADDRESS|Usage: terraform state rm/);
   assert.match(run(directory, ['state', 'rm', '-unknown', 'example_item.item'], 1).stderr, /Unknown state rm option/);
-  assert.match(run(directory, ['state', 'push'], 1).stderr, /Usage: terraform-ts state push/);
+  assert.match(run(directory, ['state', 'push'], 1).stderr, /Usage: terraform state push/);
   assert.match(run(directory, ['state', 'push', '-unknown', 'snapshot.tfstate'], 1).stderr, /Unknown state push option/);
   assert.match(run(directory, ['state', 'push', '-lock-timeout=bad', 'snapshot.tfstate'], 1).stderr, /must use ms, s, m, or h/);
   assert.match(run(directory, ['state', 'push', '-lock=false', '-lock-timeout=999999999999999999999h',
     'snapshot.tfstate'], 1).stderr, /too large or precise/);
-  assert.match(run(directory, ['state', 'push', 'snapshot.tfstate', 'other.tfstate'], 1).stderr, /Usage: terraform-ts state push/);
+  assert.match(run(directory, ['state', 'push', 'snapshot.tfstate', 'other.tfstate'], 1).stderr, /Usage: terraform state push/);
   assert.match(run(directory, ['state', 'replace-provider', 'example/example'], 1).stderr, /FROM_PROVIDER_FQN TO_PROVIDER_FQN/);
   assert.match(run(directory, ['state', 'replace-provider', 'invalid', 'example/replacement'], 1).stderr, /Invalid "from" provider/);
   assert.match(run(directory, ['state', 'replace-provider', '-backup=terraform.tfstate', '-auto-approve',

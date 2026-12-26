@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import { validateStackConfiguration } from '../stacks/validation.js';
 import { printDiagnostic, standardOutput, type StackLockOutput } from './stacks-lock.js';
@@ -6,7 +7,7 @@ export async function stacksValidateCommand(args: readonly string[], output: Sta
   let json = false;
   for (const argument of args) {
     if (['-help', '--help', '-h', '-usage'].includes(argument)) {
-      output.stdout('Usage: terraform-ts stacks validate [options]\n\n  -json  Emit machine-readable output\n');
+      output.stdout(`Usage: ${cliName} stacks validate [options]\n\n  -json  Emit machine-readable output\n`);
       return 0;
     }
     if (argument === '-json' || argument === '-json=true') json = true;

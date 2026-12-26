@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { arch, platform } from 'node:os';
 import { resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
@@ -29,7 +30,7 @@ export async function providersLockCommand(args: readonly string[] = [], launchD
     const options = parseLockOptions(args);
     if (options.help) {
       process.stdout.write([
-        'Usage: terraform-ts providers lock [options] [providers...]',
+        `Usage: ${cliName} providers lock [options] [providers...]`,
         '',
         'Options:',
         '  -platform=OS_ARCH       Add checksums for a target platform (repeatable)',

@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -244,7 +245,7 @@ export async function loginCommand(args: readonly string[]): Promise<number> {
   try {
     const options = commandHost(args, 'login');
     if (options.help) {
-      process.stdout.write('Usage: terraform-ts login [hostname]\n\nObtain and save an API token. The default host is app.terraform.io.\n');
+      process.stdout.write(`Usage: ${cliName} login [hostname]\n\nObtain and save an API token. The default host is app.terraform.io.\n`);
       return 0;
     }
     if (process.env.TF_INPUT && /^(?:0|false|no)$/i.test(process.env.TF_INPUT)) throw new Error('Login requires interactive input.');
@@ -285,7 +286,7 @@ export async function logoutCommand(args: readonly string[]): Promise<number> {
   try {
     const options = commandHost(args, 'logout');
     if (options.help) {
-      process.stdout.write('Usage: terraform-ts logout [hostname]\n\nRemove a locally stored API token. The default host is app.terraform.io.\n');
+      process.stdout.write(`Usage: ${cliName} logout [hostname]\n\nRemove a locally stored API token. The default host is app.terraform.io.\n`);
       return 0;
     }
     const configuration = await loadTerraformCliConfiguration(process.cwd(), process.cwd(), { ignoreProviderInstallation: true });

@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { resolve } from 'node:path';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
 import { loadConfiguration } from '../config/loader.js';
@@ -25,7 +26,7 @@ export async function modulesCommand(args: readonly string[] = []): Promise<numb
     const options = parseModulesOptions(args);
     if (options.help) {
       process.stdout.write([
-        'Usage: terraform-ts modules [options]',
+        `Usage: ${cliName} modules [options]`,
         '',
         'Show declared modules and their resolved versions.',
         '',
@@ -40,7 +41,7 @@ export async function modulesCommand(args: readonly string[] = []): Promise<numb
 
     const configuration = await loadConfiguration(options.directory, { checkCoreVersion: true });
     if (configuration.files.length === 0) {
-      process.stderr.write(`Error: Root module not found. Please run terraform-ts init.\n`);
+      process.stderr.write(`Error: Root module not found. Please run ${cliName} init.\n`);
       return 1;
     }
     if (configuration.diagnostics.length > 0) {
@@ -112,7 +113,7 @@ function parseModulesOptions(args: readonly string[]): ModulesOptions {
     } else if (!positionalOnly && argument.startsWith('-')) {
       throw new Error(`Unknown modules option ${JSON.stringify(argument)}.`);
     } else {
-      throw new Error('Usage: terraform-ts modules [options]');
+      throw new Error(`Usage: ${cliName} modules [options]`);
     }
   }
 

@@ -20,13 +20,13 @@ test('CLI handles root help, global directory options, and command errors', (t) 
 
   const help = run([], directory);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Usage: terraform-ts <command> \[options\]/);
+  assert.match(help.stdout, /Usage: terraform <command> \[options\]/);
   assert.match(help.stdout, /providers schema -json/);
 
   const missingDirectory = run(['-chdir'], directory);
   assert.equal(missingDirectory.status, 1);
   assert.match(missingDirectory.stderr, /Option -chdir requires a directory/);
-  assert.doesNotMatch(missingDirectory.stdout, /Usage: terraform-ts <command>/);
+  assert.doesNotMatch(missingDirectory.stdout, /Usage: terraform <command>/);
 
   const emptyDirectory = run(['-chdir='], directory);
   assert.equal(emptyDirectory.status, 1);
@@ -57,8 +57,8 @@ test('metadata and Stacks commands render help and validate JSON flags', () => {
   assert.match(run(['metadata', 'functions', '-json=maybe']).stderr, /Invalid value/);
   assert.match(run(['metadata', 'functions', '-unknown']).stderr, /Unknown option/);
 
-  assert.match(run(['stacks']).stdout, /Usage: terraform-ts stacks/);
-  assert.match(run(['stacks', '-no-color']).stdout, /Usage: terraform-ts stacks/);
+  assert.match(run(['stacks']).stdout, /Usage: terraform stacks/);
+  assert.match(run(['stacks', '-no-color']).stdout, /Usage: terraform stacks/);
   assert.equal(run(['stacks', '--help']).status, 0);
   assert.match(run(['stacks', '-chdir']).stderr, /requires a directory/);
   assert.match(run(['stacks', '-plugin-cache-dir']).stderr, /requires a directory/);

@@ -20,11 +20,11 @@ package under `.terraform/providers` and records provider versions and checksums
 `.terraform.lock.hcl`. The `-upgrade` and `-lockfile=readonly` options control provider
 selection and lockfile updates.
 
-Use `terraform-ts login [hostname]` to save an API token for a Terraform service. The
+Use `terraform login [hostname]` to save an API token for a Terraform service. The
 default host is `app.terraform.io`. Login supports the service's OAuth
 authorization-code flow and the HCP token page. Tokens are saved in
 `credentials.tfrc.json` or the configured credentials helper. Use
-`terraform-ts logout [hostname]` to remove the locally stored token.
+`terraform logout [hostname]` to remove the locally stored token.
 
 The `providers mirror` command creates packed packages for one or more platforms and
 merges their indexes with packages already in the target directory, so the directory can

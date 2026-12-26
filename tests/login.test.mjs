@@ -445,13 +445,13 @@ test('CLI exposes login and logout with isolated credential storage', async (t) 
   const run = (...args) => spawnSync(process.execPath, [new URL('../dist/cli.js', import.meta.url).pathname, ...args], {
     encoding: 'utf8', env: process.env, timeout: 15_000,
   });
-  assert.match(run('login', '-help').stdout, /Usage: terraform-ts login/);
+  assert.match(run('login', '-help').stdout, /Usage: terraform login/);
   assert.equal(run('login', '-input=false').status, 1);
-  assert.match(run('login', '-input=true', '--help', '--no-color').stdout, /Usage: terraform-ts login/);
+  assert.match(run('login', '-input=true', '--help', '--no-color').stdout, /Usage: terraform login/);
   assert.equal(run('login', '-unknown').status, 1);
   assert.equal(run('login', 'example.test', 'other.test').status, 1);
   await storeCredential(await load(), 'example.test', 'fixture-token');
-  assert.match(run('logout', '--no-color', '--help').stdout, /Usage: terraform-ts logout/);
+  assert.match(run('logout', '--no-color', '--help').stdout, /Usage: terraform logout/);
   assert.equal(run('logout', '-unknown').status, 1);
   assert.equal(run('logout', 'example.test', 'other.test').status, 1);
   const logout = run('logout', 'example.test');

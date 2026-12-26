@@ -124,7 +124,7 @@ test('shows help, validates flags, and supports list and write combinations', { 
   const directory = workspace(t);
   const help = runCli(directory, ['-help']);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Usage: terraform-ts fmt/);
+  assert.match(help.stdout, /Usage: terraform fmt/);
   const stacksHelp = runCli(directory, ['-usage'], '', 'stacks');
   assert.match(stacksHelp.stdout, /stacks fmt/);
   const bad = runCli(directory, ['-unsupported']);

@@ -52,7 +52,7 @@ test('prints help and validates taint and untaint arguments', (t) => {
   const directory = project(t);
   const help = capture(directory, 'taint', ['--help']);
   assert.equal(help.code, 0);
-  assert.match(help.output, /Usage: terraform-ts taint/);
+  assert.match(help.output, /Usage: terraform taint/);
   assert.match(help.output, /Mark a resource instance/);
   const untaintHelp = capture(directory, 'untaint', ['-help']);
   assert.equal(untaintHelp.code, 0);
@@ -62,7 +62,7 @@ test('prints help and validates taint and untaint arguments', (t) => {
   }
 
   for (const [operation, args, expected] of [
-    ['taint', [], /Usage: terraform-ts taint/],
+    ['taint', [], /Usage: terraform taint/],
     ['untaint', ['-allow-missing=maybe', 'terraform_data.item'], /accepts true or false/],
     ['taint', ['-lock=maybe', 'terraform_data.item'], /Option -lock accepts/],
     ['taint', ['-lock-timeout'], /requires a duration/],

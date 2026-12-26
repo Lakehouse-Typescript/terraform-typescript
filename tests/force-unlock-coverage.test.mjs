@@ -92,9 +92,9 @@ function runTerminal(directory, args, input, expectedStatus = 0) {
 
 test('force-unlock validates arguments and backend lock support', (t) => {
   const local = fixture(t);
-  assert.match(run(local, ['force-unlock'], 1).stderr, /Usage: terraform-ts force-unlock/);
+  assert.match(run(local, ['force-unlock'], 1).stderr, /Usage: terraform force-unlock/);
   assert.match(run(local, ['force-unlock', '-unknown', 'lock'], 1).stderr, /Unknown force-unlock option/);
-  assert.match(run(local, ['force-unlock', 'one', 'two'], 1).stderr, /Usage: terraform-ts force-unlock/);
+  assert.match(run(local, ['force-unlock', 'one', 'two'], 1).stderr, /Usage: terraform force-unlock/);
   assert.match(run(local, ['force-unlock', '-force', 'lock'], 1).stderr,
     /Local state locks cannot be force-unlocked/);
 

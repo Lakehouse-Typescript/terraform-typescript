@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { fmtCommand } from './fmt.js';
 import { stacksInitCommand } from './stacks-init.js';
 import { stacksProvidersLockCommand } from './stacks-lock.js';
@@ -6,7 +7,7 @@ import { stacksValidateCommand } from './stacks-validate.js';
 import { stacksVersionCommand } from './stacks-version.js';
 
 const usage = [
-  'Usage: terraform-ts stacks [options] <command> [options]',
+  `Usage: ${cliName} stacks [options] <command> [options]`,
   '',
   'Commands:',
   '  configuration   Manage Stack configurations',

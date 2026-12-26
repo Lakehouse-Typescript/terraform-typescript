@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { TERRAFORM_STACKS_VERSION } from '../version.js';
 import { terraformPlatform } from './version.js';
 
@@ -5,7 +6,7 @@ export function stacksVersionCommand(args: readonly string[]): number {
   let json = false;
   for (const argument of args) {
     if (['-help', '--help', '-h', '-usage'].includes(argument)) {
-      process.stdout.write('Usage: terraform-ts stacks version [options]\n\n  -json  Output version information as JSON\n');
+      process.stdout.write(`Usage: ${cliName} stacks version [options]\n\n  -json  Output version information as JSON\n`);
       return 0;
     }
     const match = /^-json(?:=(.*))?$/.exec(argument);

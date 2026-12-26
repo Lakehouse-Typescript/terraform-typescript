@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { arch, platform } from 'node:os';
 import { resolve } from 'node:path';
 import { loadAutomaticVariableValues, loadVariableFile } from '../config/variables.js';
@@ -27,7 +28,7 @@ export async function providersMirrorCommand(args: readonly string[] = [], launc
     const options = parseMirrorOptions(args);
     if (options.help) {
       process.stdout.write([
-        'Usage: terraform-ts providers mirror [options] <target-dir>',
+        `Usage: ${cliName} providers mirror [options] <target-dir>`,
         '',
         'Options:',
         '  -platform=OS_ARCH  Add packages for a target platform (repeatable)',
@@ -133,7 +134,7 @@ function parseMirrorOptions(args: readonly string[]): MirrorOptions {
     }
   }
 
-  if (!help && positional.length !== 1) throw new Error('Usage: terraform-ts providers mirror [options] <target-dir>');
+  if (!help && positional.length !== 1) throw new Error(`Usage: ${cliName} providers mirror [options] <target-dir>`);
   if (platforms.length === 0) platforms.push(currentPlatform());
   const uniquePlatforms = [...new Map(platforms.map((item) => [`${item.os}_${item.architecture}`, item])).values()];
   return {

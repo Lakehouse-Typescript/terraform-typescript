@@ -1,3 +1,4 @@
+import { cliName } from '../cli-name.js';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -204,7 +205,7 @@ export async function stacksRemoteCommand(
   const nested = ['configuration', 'deployment-group', 'deployment-run', 'deployment-step'].includes(first);
   if (nested && (!args[1] || ['-help', '--help', '-h', '-usage'].includes(args[1]))) {
     const children = Object.entries(specifications).filter(([name]) => name.startsWith(first + ' '));
-    output.stdout('Usage: terraform-ts stacks ' + first + ' <command> [options]\n\n'
+    output.stdout(`Usage: ${cliName} stacks ` + first + ' <command> [options]\n\n'
       + children.map(([name, specification]) => '  ' + name.slice(first.length + 1) + '  ' + specification.description).join('\n') + '\n');
     return 0;
   }
@@ -216,7 +217,7 @@ export async function stacksRemoteCommand(
     return 1;
   }
   if (remaining.some((argument) => ['-help', '--help', '-h', '-usage'].includes(argument))) {
-    output.stdout('Usage: terraform-ts stacks ' + command + ' [options]\n\n' + specification.description + '.\n\n'
+    output.stdout(`Usage: ${cliName} stacks ` + command + ' [options]\n\n' + specification.description + '.\n\n'
       + specification.flags.map((flag) => '  -' + flag + (booleanFlags.has(flag) ? '' : '=VALUE')).join('\n') + '\n');
     return 0;
   }

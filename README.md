@@ -9,6 +9,8 @@ targeting Terraform CLI 1.17.3 and HCL 2.
 
 ## Quick start
 
+The installed command is `terraform`. Its aliases are `terraform-ts` and `terraform-typescript`.
+
 Use Node.js 22.19 or later in a new project directory.
 
 ```sh
@@ -30,13 +32,13 @@ output "message" {
 Initialize the project, validate the configuration, and review the plan.
 
 ```sh
-npx terraform-ts init
-npx terraform-ts validate
-npx terraform-ts plan
+npx terraform init
+npx terraform validate
+npx terraform plan
 ```
 
 The plan shows one `terraform_data.message` resource to create. The built-in
-resource keeps this example local. Use `npx terraform-ts apply` to save the
+resource keeps this example local. Use `npx terraform apply` to save the
 result to the local state file.
 
 ## Guides
