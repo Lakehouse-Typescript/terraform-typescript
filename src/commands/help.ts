@@ -122,7 +122,7 @@ const commands: Readonly<Record<string, CommandHelp>> = {
     ['-state=PATH', 'Initialize from a state file.'], ['-no-select', 'Keep the current workspace selected.'], ...locking,
   ] },
   'workspace delete': { arguments: 'NAME', description: 'Delete a workspace.', options: [
-    ['-force', 'Delete a workspace containing resources.'],
+    ['-force', 'Allow deletion with resources or outputs. Local locks and unrelated files are protected.'],
   ] },
   providers: { description: 'Inspect and manage providers.\n\nCommands\n  schema  Show provider schemas\n  lock    Update provider checksums\n  mirror  Create a provider mirror' },
   'providers schema': { description: 'Show installed provider schemas.', options: [['-json', 'Write schemas as JSON.']] },

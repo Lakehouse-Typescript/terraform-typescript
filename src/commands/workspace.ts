@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, readdir, rmdir, unlink } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfiguration } from '../config/loader.js';
 import { formatDiagnostic } from '../hcl/diagnostic.js';
 import {
   currentWorkspace,
   isValidWorkspaceName,
   localStateLocation,
+  setCurrentWorkspace,
   type LocalStateLocation,
 } from '../state/local-backend.js';
 import { acquireStateLocationLock, initializeStateLocation, listStateLocationWorkspaces, readStateLocation, writeStateLocation } from '../state/backend.js';
+import { isLocalStateLocation } from '../state/legacy-paths.js';
 import { deleteGcsState } from '../state/gcs-backend.js';
 import { deleteAzureState } from '../state/azure-backend.js';
 import { deleteS3State } from '../state/s3-backend.js';
@@ -66,11 +68,11 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
           return 1;
         }
         await createWorkspaceLocation(location);
-        await selectWorkspace(root, name);
+        await setCurrentWorkspace(root, name);
         process.stdout.write(`Created and switched to workspace ${JSON.stringify(name)}.\n`);
         return 0;
       }
-      await selectWorkspace(root, name);
+      await setCurrentWorkspace(root, name);
       process.stdout.write(`Switched to workspace ${JSON.stringify(name)}.\n`);
       return 0;
     }
@@ -83,33 +85,25 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
         return 1;
       }
       const location = localStateLocation(root, configuration, name);
-      await createWorkspaceLocation(location);
+      let seed: string | undefined;
       if (options.statePath !== undefined) {
         const source = await readStateFile(resolve(root, options.statePath));
         if (source.diagnostics.length > 0) {
           for (const diagnostic of source.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
           return 1;
         }
-        let releaseLock: (() => Promise<void>) | undefined;
-        try {
-          if (options.lock || location.hcp) releaseLock = await acquireStateLocationLock(location, options.lockTimeoutMs, 'workspace new');
-          await writeStateLocation(location, source.source, null);
-        } finally {
-          if (releaseLock) await releaseLock();
-        }
+        if (!source.found) throw new Error(`State file ${JSON.stringify(options.statePath)} does not exist.`);
+        seed = source.source;
       }
-      if (options.select) await selectWorkspace(root, name);
+      await createWorkspaceLocation(location, options, seed);
+      if (options.select) await setCurrentWorkspace(root, name);
       process.stdout.write(options.select
         ? `Created and switched to workspace ${JSON.stringify(name)}.\n`
         : `Created workspace ${JSON.stringify(name)}.\n`);
       return 0;
     }
 
-    const name = parameters.find((item) => !item.startsWith('-'));
-    if (!name || !isValidWorkspaceName(name)) {
-      process.stderr.write(`Usage: terraform-ts workspace ${subcommand} NAME\n`);
-      return 1;
-    }
+    const { name, force } = parseWorkspaceDeleteOptions(parameters);
     const location = localStateLocation(root, configuration, name);
 
     if (name === 'default') {
@@ -124,47 +118,7 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
       process.stderr.write(`Workspace ${JSON.stringify(name)} does not exist.\n`);
       return 1;
     }
-    const state = await readStateLocation(location);
-    if (state.diagnostics.length) {
-      for (const diagnostic of state.diagnostics) process.stderr.write(`${formatDiagnostic(diagnostic)}\n`);
-      return 1;
-    }
-    const selectedState = state.state!;
-    const populated = selectedState.resources.length > 0 || selectedState.outputs.properties.length > 0;
-    if (populated && !parameters.includes('-force')) {
-      process.stderr.write(`Workspace ${JSON.stringify(name)} contains state. Use -force to remove its state.\n`);
-      return 1;
-    }
-    if (location.hcp) {
-      await deleteHcpWorkspace(location.hcp, parameters.includes('-force'));
-    } else if (location.azure) {
-      await deleteAzureState(location.azure);
-    } else if (location.inmem) {
-      deleteInmemState(location.inmem);
-    } else if (location.s3 || location.gcs || location.pg || location.consul || location.kubernetes || location.oci || location.oss || location.cos) {
-      const release = await acquireStateLocationLock(location, 0, 'workspace delete');
-      try {
-        const current = await readStateLocation(location);
-        if (current.diagnostics.length) throw new Error('The workspace state could not be read.');
-        const currentState = current.state!;
-        if ((currentState.resources.length || currentState.outputs.properties.length) && !parameters.includes('-force')) {
-          throw new Error(`Workspace ${JSON.stringify(name)} contains state. Use -force to remove its state.`);
-        }
-        if (location.s3) await deleteS3State(location.s3);
-        if (location.gcs) await deleteGcsState(location.gcs);
-        if (location.pg) await deletePgState(location.pg);
-        if (location.consul) await deleteConsulState(location.consul);
-        if (location.kubernetes) await deleteKubernetesState(location.kubernetes);
-        if (location.oci) await deleteOciState(location.oci);
-        if (location.oss) await deleteOssState(location.oss);
-        if (location.cos) await deleteCosState(location.cos);
-      } finally {
-        await release();
-      }
-      if (location.kubernetes) await deleteKubernetesLease(location.kubernetes);
-    } else {
-      await rm(dirname(location.filename), { recursive: true, force: true });
-    }
+    await deleteWorkspaceLocation(location, force);
     process.stdout.write(`Deleted workspace ${JSON.stringify(name)}.\n`);
     return 0;
   } catch (error) {
@@ -173,21 +127,116 @@ export async function workspaceCommand(args: readonly string[] = []): Promise<nu
   }
 }
 
-async function selectWorkspace(root: string, name: string): Promise<void> {
-  const dataDirectory = resolve(process.env.TF_DATA_DIR ?? join(root, '.terraform'));
-  await mkdir(dataDirectory, { recursive: true });
-  await writeFile(join(dataDirectory, 'environment'), `${name}\n`, 'utf8');
+async function deleteWorkspaceLocation(location: LocalStateLocation, force: boolean): Promise<void> {
+  const local = isLocalStateLocation(location);
+  // HCP, Azure and in-memory deletion use their own backend checks.
+  const release = location.hcp || location.azure || location.inmem
+    ? undefined : await acquireStateLocationLock(location, 0, 'workspace delete');
+  try {
+    const files = local ? await localWorkspaceFiles(location) : undefined;
+    const state = await readStateLocation(location);
+    if (state.diagnostics.length) throw new Error(state.diagnostics.map(formatDiagnostic).join('\n'));
+    if (!force && (state.state!.resources.length || state.state!.outputs.properties.length)) {
+      throw new Error(`Workspace ${JSON.stringify(location.workspace)} contains state. Use -force to remove its state.`);
+    }
+    if (files) {
+      for (const file of files) await unlink(file);
+    } else if (location.hcp) await deleteHcpWorkspace(location.hcp, force);
+    else if (location.azure) await deleteAzureState(location.azure);
+    else if (location.inmem) deleteInmemState(location.inmem);
+    else if (location.s3) await deleteS3State(location.s3);
+    else if (location.gcs) await deleteGcsState(location.gcs);
+    else if (location.pg) await deletePgState(location.pg);
+    else if (location.consul) await deleteConsulState(location.consul);
+    else if (location.kubernetes) await deleteKubernetesState(location.kubernetes);
+    else if (location.oci) await deleteOciState(location.oci);
+    else if (location.oss) await deleteOssState(location.oss);
+    else if (location.cos) await deleteCosState(location.cos);
+    else throw new Error('The backend does not support workspace deletion.');
+  } finally {
+    await release?.();
+  }
+  // An arriving writer may already own a new lock. Never remove the directory recursively.
+  if (local) await rmdir(dirname(location.filename));
+  if (location.kubernetes) await deleteKubernetesLease(location.kubernetes);
 }
 
-async function createWorkspaceLocation(location: LocalStateLocation): Promise<void> {
-  if (location.hcp) await ensureHcpWorkspace(location.hcp, true);
-  else if (location.s3 || location.gcs || location.azure || location.pg || location.consul || location.kubernetes || location.oci || location.oss || location.cos || location.inmem) await initializeStateLocation(location);
-  else {
-    await mkdir(dirname(location.filename), { recursive: true });
-    const current = await readStateLocation(location);
-    if (current.diagnostics.length > 0) throw new Error(current.diagnostics.map((diagnostic) => diagnostic.summary).join('; '));
-    if (!current.found) await writeStateLocation(location, emptyStateSource(randomUUID()), null);
+async function localWorkspaceFiles(location: LocalStateLocation): Promise<string[]> {
+  const directory = dirname(location.filename);
+  const state = basename(location.filename);
+  const backup = state + '.backup';
+  const files = new Set<string>();
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.name === state + '.lock') continue;
+    const path = join(directory, entry.name);
+    if (path === location.defaultFilename) {
+      throw new Error(`Cannot delete workspace ${JSON.stringify(location.workspace)} because it shares the default state path.`);
+    }
+    if (!entry.isFile() || (entry.name !== state && entry.name !== backup)) {
+      throw new Error(`Cannot delete workspace ${JSON.stringify(location.workspace)}. Move ${JSON.stringify(path)} out of the workspace first.`);
+    }
+    files.add(entry.name);
   }
+  // Remove the current state last so a backup removal failure leaves it intact.
+  return [backup, state].filter((name) => files.has(name)).map((name) => join(directory, name));
+}
+
+async function createWorkspaceLocation(
+  location: LocalStateLocation,
+  options: { readonly lock: boolean; readonly lockTimeoutMs: number } = { lock: true, lockTimeoutMs: 0 },
+  seed?: string,
+): Promise<void> {
+  const local = isLocalStateLocation(location);
+  const directory = dirname(location.filename);
+  if (local) {
+    // Reserve the name even if another creator listed the same workspaces.
+    await mkdir(dirname(directory), { recursive: true });
+    try {
+      await mkdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      throw new Error(`Workspace ${JSON.stringify(location.workspace)} already exists.`);
+    }
+  } else {
+    if (location.hcp) await ensureHcpWorkspace(location.hcp, true);
+    else await initializeStateLocation(location);
+    if (seed === undefined) return;
+  }
+
+  try {
+    const release = options.lock || location.hcp
+      ? await acquireStateLocationLock(location, options.lockTimeoutMs, 'workspace new') : undefined;
+    try {
+      if (local) {
+        const current = await readStateLocation(location);
+        if (current.diagnostics.length) throw new Error(current.diagnostics.map(formatDiagnostic).join('\n'));
+        if (current.found) throw new Error(`Workspace ${JSON.stringify(location.workspace)} already exists.`);
+      }
+      await writeStateLocation(location, seed ?? emptyStateSource(randomUUID()), null);
+    } finally {
+      await release?.();
+    }
+  } catch (error) {
+    // Only undo our reservation if no state or concurrent writer remains.
+    if (local) await rmdir(directory).catch(() => undefined);
+    throw error;
+  }
+}
+
+function parseWorkspaceDeleteOptions(args: readonly string[]): { readonly name: string; readonly force: boolean } {
+  let force = false;
+  const names: string[] = [];
+  for (const argument of args) {
+    if (argument === '-force' || argument === '-force=true') force = true;
+    else if (argument === '-force=false') force = false;
+    else if (argument === '-no-color') continue;
+    else if (argument.startsWith('-')) throw new Error(`Unknown workspace delete option ${JSON.stringify(argument)}.`);
+    else names.push(argument);
+  }
+  if (names.length !== 1 || !isValidWorkspaceName(names[0]!)) {
+    throw new Error('Usage: terraform-ts workspace delete NAME');
+  }
+  return { name: names[0]!, force };
 }
 
 function message(error: unknown): string {

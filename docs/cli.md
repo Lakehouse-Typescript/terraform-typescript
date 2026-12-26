@@ -117,6 +117,15 @@ node dist/cli.js apply
 node dist/cli.js output
 ```
 
+`workspace new -state=PATH NAME` checks the source file before creating or selecting
+the workspace. A missing or invalid file leaves the workspace name available for a retry.
+
+`workspace delete NAME` requires exactly one name. For local workspaces it acquires
+the state lock and checks the directory before deleting the state and its standard
+`.backup` file. Move other files out of the directory first. Use `-force` to allow
+deleting a workspace with resources or outputs. Even with `-force`, the command
+respects the lock and refuses to delete unrelated files.
+
 Use `-target` with `plan`, `apply`, `destroy`, or `refresh` to select resource and
 module addresses. Repeat the option to select several addresses. Indexed addresses
 select individual instances, and planning includes the dependencies needed for the
