@@ -61,6 +61,58 @@ output "result" { value = example_item.items["beta"].id }
   assert.match(toMermaid(graph), /^flowchart LR/);
 });
 
+test('resolves indexed references without changing whole-group dependencies', async (t) => {
+  const directory = project(t, `
+variable "size" { type = number }
+resource "terraform_data" "source" { count = 3 }
+resource "terraform_data" "copy" {
+  count = 3
+  input = terraform_data.source[count.index].output
+}
+resource "terraform_data" "unknown" { count = var.size }
+resource "terraform_data" "named" { for_each = { "a.b" = 1, "0" = 2 } }
+resource "terraform_data" "all" { depends_on = [terraform_data.source] }
+module "numbered" {
+  source = "./child"
+  count = 3
+  item = terraform_data.source[count.index].output
+}
+module "keyed" {
+  source = "./child"
+  for_each = { "a.b" = 1, "0" = 2 }
+  item = terraform_data.named[each.key].output
+}
+module "pending" {
+  source = "./child"
+  count = var.size
+  item = terraform_data.source[count.index].output
+}
+output "picked" { value = terraform_data.named["a.b"].output }
+output "missing" { value = terraform_data.named[0].output }
+output "unresolved" { value = terraform_data.unknown[1].output }
+output "dynamic" { value = terraform_data.source[var.size].output }
+`);
+  const configuration = await loadConfiguration(directory);
+  assert.deepEqual(configuration.diagnostics, []);
+  const graph = buildDependencyGraph(configuration);
+  const dependencies = (address) => graph.edges
+    .filter((item) => item.dependent === address && item.dependency.startsWith('terraform_data.'))
+    .map((item) => item.dependency);
+  const sources = ['terraform_data.source[0]', 'terraform_data.source[1]', 'terraform_data.source[2]'];
+  for (const [index, source] of sources.entries()) {
+    assert.deepEqual(dependencies(`terraform_data.copy[${index}]`), [source]);
+    assert.deepEqual(dependencies(`module.numbered[${index}]`), [source]);
+  }
+  assert.deepEqual(dependencies('module.keyed["a.b"]'), ['terraform_data.named["a.b"]']);
+  assert.deepEqual(dependencies('module.keyed["0"]'), ['terraform_data.named["0"]']);
+  assert.deepEqual(dependencies('module.pending'), sources);
+  assert.deepEqual(dependencies('terraform_data.all'), sources);
+  assert.deepEqual(dependencies('output.picked'), ['terraform_data.named["a.b"]']);
+  assert.deepEqual(dependencies('output.missing'), []);
+  assert.deepEqual(dependencies('output.unresolved'), ['terraform_data.unknown']);
+  assert.deepEqual(dependencies('output.dynamic'), sources);
+});
+
 test('propagates module inputs and provider mappings into child operations', async (t) => {
   const directory = project(t, `
 variable "names" { default = { a = "A", b = "B" } }
@@ -86,6 +138,7 @@ output "result" { value = example_item.this.id }
   edge(graph, 'provider.example.west', 'module.child["a"].example_item.this', 'provider');
   edge(graph, 'module.child["a"].example_item.this', 'module.child["a"]', 'module');
   edge(graph, 'module.child["a"]', 'output.result', 'reference');
+  assert.ok(!graph.edges.some((item) => item.dependency === 'module.child["b"]' && item.dependent === 'output.result'));
   assert.ok(graph.nodes.has('module.child["b"].example_item.this'));
 });
 
@@ -132,6 +185,26 @@ test('reports cycles and escapes graph labels', () => {
   assert.match(mermaid, /&quot;&lt;&amp;&#124;&gt;<br\/>next/);
   assert.equal(mermaid.includes('missing'), false);
   assert.match(mermaid, / --> node_/);
+});
+
+test('walks deep dependency chains and reports back edges in traversal order', () => {
+  const nodes = new Map();
+  const edges = [];
+  for (let i = 0; i < 15_000; i++) {
+    const address = `r${i}`;
+    nodes.set(address, { address, kind: 'resource', label: address });
+    if (i) edges.push({ dependency: `r${i - 1}`, dependent: address, reason: 'reference' });
+  }
+  assert.deepEqual(findDependencyCycles({ nodes, edges }), []);
+  edges.push(
+    { dependency: 'r14999', dependent: 'r14997', reason: 'reference' },
+    { dependency: 'r14999', dependent: 'r14999', reason: 'reference' },
+    { dependency: 'r0', dependent: 'r14999', reason: 'reference' },
+  );
+  assert.deepEqual(findDependencyCycles({ nodes, edges }), [
+    ['r14997', 'r14998', 'r14999', 'r14997'],
+    ['r14999', 'r14999'],
+  ]);
 });
 
 test('graph command handles formats, variables and invalid options', (t) => {

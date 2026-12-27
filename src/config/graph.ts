@@ -50,10 +50,9 @@ export interface ModuleDependencyGraphOptions {
   readonly cliVariableNames?: ReadonlySet<string>;
 }
 
-interface GraphInstance {
-  readonly address: string;
-  readonly key?: InstanceKey;
-  readonly unresolvedExpansion?: boolean;
+interface GraphInstances {
+  readonly addresses: Set<string>;
+  unresolved: boolean;
 }
 
 interface PendingGraphBody {
@@ -105,8 +104,8 @@ export function buildModuleDependencyGraph(
 ): DependencyGraph {
   const nodes = new Map<string, DependencyNode>();
   const edges = new Map<string, DependencyEdge>();
-  const declarationInstances = new Map<string, GraphInstance[]>();
-  const moduleInstances = new Map<string, GraphInstance[]>();
+  const declarationInstances = new Map<string, GraphInstances>();
+  const moduleInstances = new Map<string, GraphInstances>();
   const pendingBodies: PendingGraphBody[] = [];
   const pendingModuleCalls: PendingModuleCall[] = [];
 
@@ -118,12 +117,16 @@ export function buildModuleDependencyGraph(
     const key = `${dependency}\u0000${dependent}`;
     if (!edges.has(key)) edges.set(key, { dependency, dependent, reason });
   };
-  const addInstances = (
-    target: Map<string, GraphInstance[]>,
+  const registerInstances = (
+    target: Map<string, GraphInstances>,
     base: string,
-    instances: readonly GraphInstance[],
-  ): void => {
-    target.set(base, [...(target.get(base) ?? []), ...instances]);
+    unresolved = false,
+  ): Set<string> => {
+    // Register even empty expansions so count = 0 is distinct from a missing declaration.
+    const group = target.get(base) ?? { addresses: new Set<string>(), unresolved: false };
+    group.unresolved ||= unresolved;
+    target.set(base, group);
+    return group.addresses;
   };
 
   const visitModule = (
@@ -143,7 +146,7 @@ export function buildModuleDependencyGraph(
     const providerOperationAddresses = new Map<string, string[]>();
     const addProviderOperations = (provider: string, addresses: readonly string[]): void => {
       const current = providerOperationAddresses.get(provider) ?? [];
-      current.push(...addresses);
+      for (const address of addresses) current.push(address);
       providerOperationAddresses.set(provider, current);
     };
 
@@ -175,10 +178,8 @@ export function buildModuleDependencyGraph(
       const parentScope = scopeForModule();
       const expansion = expandForGraph(child.callBlock, parentScope);
       const childOutputs: Array<{ readonly key?: InstanceKey; readonly value: TerraformValue }> = [];
-      const moduleNodeAddresses: string[] = [];
-      const childOperationAddresses: string[] = [];
       const childModuleBase = qualifyGraphAddress(moduleAddress, `module.${child.name}`);
-      const moduleGraphInstances: GraphInstance[] = [];
+      const moduleAddresses = registerInstances(moduleInstances, childModuleBase, expansion.unresolved);
 
       for (const entry of expansion.instances) {
         const instance = instantiateModuleNode(child, module.address, entry.key, entry.eachMode);
@@ -188,15 +189,12 @@ export function buildModuleDependencyGraph(
         const childResult = visitModule(instance, childInputs, false);
         const node: DependencyNode = { address, kind: 'module', label: address };
         addNode(node);
-        moduleNodeAddresses.push(address);
-        moduleGraphInstances.push({
-          address,
-          ...(entry.key ? { key: entry.key } : {}),
-          ...(expansion.unresolved ? { unresolvedExpansion: true } : {}),
-        });
-        for (const dependency of childResult.operationAddresses) addEdge(dependency, address, 'module');
-        childOperationAddresses.push(...childResult.operationAddresses);
-        operationAddresses.push(address, ...childResult.operationAddresses);
+        moduleAddresses.add(address);
+        operationAddresses.push(address);
+        for (const dependency of childResult.operationAddresses) {
+          operationAddresses.push(dependency);
+          addEdge(dependency, address, 'module');
+        }
         for (const [childProvider, addresses] of childResult.providerOperationAddresses) {
           const mappedProvider = moduleProviderMappings(child.callBlock).get(childProvider);
           const inheritedProvider = mappedProvider
@@ -220,7 +218,6 @@ export function buildModuleDependencyGraph(
           providerOperationAddresses: childResult.providerOperationAddresses,
         });
       }
-      addInstances(moduleInstances, childModuleBase, moduleGraphInstances);
       if (expansion.unresolved) {
         moduleValues.set(child.name, unknownValue(dynamicType));
       } else {
@@ -236,30 +233,24 @@ export function buildModuleDependencyGraph(
       const parentScope = scopeForModule();
       const expansion = expandForGraph(item, parentScope);
       const base = qualifyGraphAddress(moduleAddress, `module.${name}`);
-      const instances = expansion.instances.map((entry): GraphInstance => {
+      const addresses = registerInstances(moduleInstances, base, expansion.unresolved);
+      for (const entry of expansion.instances) {
         const address = moduleInstanceAddress(module.address, name, entry.key);
         const qualified = terraformModuleAddress(address);
         addNode({ address: qualified, kind: 'module', label: qualified });
         operationAddresses.push(qualified);
-        return {
-          address: qualified,
-          ...(entry.key ? { key: entry.key } : {}),
-          ...(expansion.unresolved ? { unresolvedExpansion: true } : {}),
-        };
-      });
-      addInstances(moduleInstances, base, instances);
-      moduleValues.set(name, unknownValue(dynamicType));
-      for (const instance of instances) {
+        addresses.add(qualified);
         pendingModuleCalls.push({
           block: item,
           child: module,
           ...(moduleAddress ? { moduleAddress } : {}),
-          scope: parentScope,
-          moduleNodes: [instance.address],
+          scope: entry.scope,
+          moduleNodes: [qualified],
           childOperations: [],
           providerOperationAddresses: new Map(),
         });
       }
+      moduleValues.set(name, unknownValue(dynamicType));
     }
 
     const scope = scopeForModule();
@@ -271,7 +262,7 @@ export function buildModuleDependencyGraph(
           const base = qualifyGraphAddress(moduleAddress, `local.${nested.name}`);
           const body = bodyForExpression(nested.value);
           addNode({ address: base, kind: 'local', label: base });
-          addInstances(declarationInstances, base, [{ address: base }]);
+          registerInstances(declarationInstances, base).add(base);
           pendingBodies.push({ address: base, body, ...(moduleAddress ? { moduleAddress } : {}), scope });
         }
         continue;
@@ -280,28 +271,23 @@ export function buildModuleDependencyGraph(
       const base = graphDeclarationAddress(item, moduleAddress);
       if (!base) continue;
       const expansion = expandForGraph(item, scope);
-      const instances = expansion.instances.map((entry): GraphInstance => ({
-        address: graphInstanceAddress(base, entry.key),
-        ...(entry.key ? { key: entry.key } : {}),
-        ...(expansion.unresolved ? { unresolvedExpansion: true } : {}),
-      }));
-      addInstances(declarationInstances, base, instances);
+      const addresses = registerInstances(declarationInstances, base, expansion.unresolved);
       const kind = item.type;
-      for (let index = 0; index < expansion.instances.length; index += 1) {
-        const instance = expansion.instances[index]!;
-        const graphInstance = instances[index]!;
-        addNode({ address: graphInstance.address, kind, label: graphInstance.address });
+      for (const instance of expansion.instances) {
+        const address = graphInstanceAddress(base, instance.key);
+        addresses.add(address);
+        addNode({ address, kind, label: address });
         pendingBodies.push({
-          address: graphInstance.address,
+          address,
           body: item.body,
           ...(moduleAddress ? { moduleAddress } : {}),
           scope: instance.scope,
         });
-        if (['resource', 'data', 'ephemeral', 'action'].includes(kind)) operationAddresses.push(graphInstance.address);
+        if (['resource', 'data', 'ephemeral', 'action'].includes(kind)) operationAddresses.push(address);
         if (kind === 'resource' || kind === 'data' || kind === 'ephemeral') {
-          addProviderEdge(item, graphInstance.address, moduleAddress);
+          addProviderEdge(item, address, moduleAddress);
           const provider = providerAttribute(item) ?? item.labels[0]?.split('_', 1)[0];
-          if (provider) addProviderOperations(provider, [graphInstance.address]);
+          if (provider) addProviderOperations(provider, [address]);
         }
       }
     }
@@ -323,7 +309,7 @@ export function buildModuleDependencyGraph(
     scope: Readonly<Record<string, TerraformValue>>,
     reason: string,
     providerReference: boolean,
-  ): readonly string[] => {
+  ): Iterable<string> => {
     const relative = providerReference ? providerAddress(reference) : dependencyAddress(reference);
     if (!relative) return [];
     const base = qualifyGraphAddress(moduleAddress, relative);
@@ -333,14 +319,12 @@ export function buildModuleDependencyGraph(
       if (!nodes.has(base)) addNode({ address: base, kind: 'reference', label: base });
       return [base];
     }
-    if (candidates.length === 0) return [];
-    if (reason === 'depends_on' || candidates.some((candidate) => candidate.unresolvedExpansion)) {
-      return candidates.map((candidate) => candidate.address);
-    }
+    const { addresses, unresolved } = candidates;
+    if (!addresses.size || reason === 'depends_on' || unresolved) return addresses;
     const suffix = graphReferenceInstanceSuffix(reference, scope);
-    return suffix
-      ? candidates.filter((candidate) => candidate.address.endsWith(suffix)).map((candidate) => candidate.address)
-      : candidates.map((candidate) => candidate.address);
+    if (!suffix) return addresses;
+    const address = base + suffix;
+    return addresses.has(address) ? [address] : [];
   };
 
   const addBodyDependencies = (entry: PendingGraphBody): void => {
@@ -728,27 +712,39 @@ export function findDependencyCycles(graph: DependencyGraph): readonly (readonly
     dependents.push(edge.dependent);
     outgoing.set(edge.dependency, dependents);
   }
-  const visiting = new Set<string>();
+  const active = new Map<string, number>();
   const visited = new Set<string>();
-  const path: string[] = [];
+  const stack: { node: string; next: number }[] = [];
   const cycles: string[][] = [];
 
-  const visit = (node: string): void => {
-    if (visiting.has(node)) {
-      const start = path.indexOf(node);
-      if (start >= 0) cycles.push([...path.slice(start), node]);
-      return;
-    }
-    if (visited.has(node)) return;
-    visiting.add(node);
-    path.push(node);
-    for (const dependent of outgoing.get(node) ?? []) visit(dependent);
-    path.pop();
-    visiting.delete(node);
-    visited.add(node);
+  const enter = (node: string): void => {
+    active.set(node, stack.length);
+    stack.push({ node, next: 0 });
   };
 
-  for (const node of graph.nodes.keys()) visit(node);
+  // Resume each parent at its next edge to preserve depth-first cycle order.
+  for (const root of graph.nodes.keys()) {
+    if (visited.has(root)) continue;
+    enter(root);
+    while (stack.length) {
+      const frame = stack[stack.length - 1]!;
+      const dependent = outgoing.get(frame.node)?.[frame.next++];
+      if (dependent === undefined) {
+        stack.pop();
+        active.delete(frame.node);
+        visited.add(frame.node);
+        continue;
+      }
+      const start = active.get(dependent);
+      if (start !== undefined) {
+        const cycle = stack.slice(start).map((entry) => entry.node);
+        cycle.push(dependent);
+        cycles.push(cycle);
+      } else if (!visited.has(dependent)) {
+        enter(dependent);
+      }
+    }
+  }
   return cycles;
 }
 
