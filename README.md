@@ -58,6 +58,11 @@ for the packages to install for each backend.
 
 ## Bound a local state lock wait
 
+Keep the lock around the full read, change and write sequence. Start
+with a fresh signal for each attempt. In the example, cancellation at
+two seconds takes precedence over the five-second lock timeout if another
+writer still holds the lock.
+
 ```js
 import { acquireLocalStateLock } from "terraform-typescript";
 
