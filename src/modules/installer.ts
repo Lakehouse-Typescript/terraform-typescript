@@ -896,6 +896,7 @@ async function registryDownloadSource(endpoint: URL, cliConfiguration: Terraform
   const authorization = await authorizationForUrl(endpoint.href, cliConfiguration);
   const response = await fetchResponse(endpoint.href, { ...(authorization ? { authorization } : {}) });
   const source = response.headers.get('x-terraform-get');
+  discardResponse(response);
   if (!source) throw new Error(`Module registry download endpoint ${displayModuleUrl(endpoint.href)} did not provide X-Terraform-Get.`);
   if (/^(git::|github\.com\/|git@|ssh:\/\/|git:\/\/)/.test(source)) return source;
   return new URL(source, endpoint).href;
@@ -925,6 +926,7 @@ async function resolveHttpModuleSource(source: ModuleSource, cliConfiguration?: 
     ...(authorization ? { authorization } : {}),
   });
   const header = response.headers.get('x-terraform-get');
+  if (header !== null) discardResponse(response);
   const address = header ?? terraformGetMeta(await readLimitedResponseText(response, 1024 * 1024));
   if (!address) throw new Error(`Module URL ${displayModuleUrl(requestUrl)} did not provide a Terraform module source.`);
   if (/^(git::|github\.com\/|git@|ssh:\/\/|git:\/\/)/.test(address)) return parseModuleSource(address);
@@ -946,7 +948,7 @@ async function readLimitedResponseText(response: Response, maximumBytes: number)
       result += decoder.decode(chunk.value, { stream: true });
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -998,6 +1000,10 @@ async function fetchJson(url: URL, cliConfiguration?: TerraformCliConfiguration)
   }
 }
 
+function discardResponse(response: Response): void {
+  void response.body?.cancel().catch(() => undefined);
+}
+
 async function fetchResponse(
   url: string,
   options: RequestInit & { readonly allowHttp?: boolean; readonly authorization?: string } = {},
@@ -1015,12 +1021,15 @@ async function fetchResponse(
     const response = await fetch(current, { ...requestOptions, headers, redirect: 'manual', signal });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
-      await response.body?.cancel();
+      discardResponse(response);
       if (!location) throw new Error(`Module source redirect from ${displayModuleUrl(current)} has no location.`);
       current = secureUrl(location, current, allowHttp);
       continue;
     }
-    if (!response.ok && response.status !== 204) throw new Error(`Module source request to ${displayModuleUrl(current)} failed with HTTP ${response.status}.`);
+    if (!response.ok && response.status !== 204) {
+      discardResponse(response);
+      throw new Error(`Module source request to ${displayModuleUrl(current)} failed with HTTP ${response.status}.`);
+    }
     return response;
   }
   throw new Error(`Module source request to ${displayModuleUrl(url)} exceeded the redirect limit.`);

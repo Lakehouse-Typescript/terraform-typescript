@@ -4,19 +4,19 @@ Parse Terraform configurations, validate resources, and plan infrastructure chan
 
 Node.js 22.19+ · [`terraform-typescript` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [State locks](#bound-a-local-state-lock-wait) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
 The installed command is `terraform`. Its aliases are `terraform-ts` and `terraform-typescript`.
 
-Use Node.js 22.19 or later in a new project directory.
+Use Node.js 22.19 or later in a new project directory. This example uses the built-in `terraform_data` resource, so you can plan and apply the change entirely on your machine.
 
 ```sh
 npm install terraform-typescript
 ```
 
-Save this as `main.tf`.
+Save the configuration below as `main.tf` next to your `package.json`.
 
 ```hcl
 resource "terraform_data" "message" {
@@ -36,14 +36,14 @@ npx terraform validate
 npx terraform plan
 ```
 
-Look for `Plan: 1 to add, 0 to change, 0 to destroy.` The built-in
-`terraform_data.message` resource keeps the example local. The output is
-`(known after apply)` because the resource supplies it when created.
+Look for `Plan: 1 to add, 0 to change, 0 to destroy.` The output appears as
+`(known after apply)` because `terraform_data.message` supplies the value
+when it is created.
 
 To save the result in local state, run `npx terraform apply` and confirm the
 plan. Then run `npx terraform output -raw message` to print
-`Hello from Terraform`. Run `npx terraform plan` again to check that the
-configuration matches the saved state.
+`Hello from Terraform`. Run `npx terraform plan` again. With the same
+configuration and saved state, the second plan leaves the resource unchanged.
 
 ## Guides
 

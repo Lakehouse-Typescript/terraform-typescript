@@ -205,8 +205,8 @@ returns machine-readable values, sensitivity, and diagnostics. The built-in
 `terraform_data` resource uses its built-in state representation. The `taint` and
 `untaint` commands update the saved status of a managed resource instance, with state
 locking, backup, and legacy local state file options. `workspace select -or-create NAME`
-creates and selects a workspace when it is not already present. `workspace new
--state=PATH NAME` seeds the new workspace from an existing state snapshot.
+selects an existing workspace or creates and selects it on first use.
+`workspace new -state=PATH NAME` seeds a new workspace from an existing state snapshot.
 
 The `providers lock` command records package checksums for the current or selected
 target platforms. It preserves existing version selections, and can collect checksums
@@ -399,8 +399,8 @@ and serial values, and `-force` enables an intentional overwrite.
 
 Local state locking requires a filesystem that supports hard links. The CLI
 writes the owner details to a private temporary file before linking it to
-the lock path. A process killed during this step can leave a
-`.terraform-<uuid>.tmp` file, which does not block future operations.
+the lock path. An interruption during this step can leave a temporary
+`.terraform-<uuid>.tmp` file. Future operations can acquire the lock as usual.
 
 For local state on a single host, use the ID in the state file's adjacent
 `.lock` file with `terraform-ts force-unlock LOCK_ID` after a killed apply.
@@ -429,8 +429,8 @@ lifecycle. Forget actions are preserved in saved plans and summaries.
 
 Resource `file`, `local-exec`, and `remote-exec` provisioners run after resource
 creation and immediately before configured destruction, including provider resources and
-`terraform_data`. Creation provisioners persist a tainted resource state when they fail,
-so the next plan replaces the incomplete instance. File provisioners upload file
+`terraform_data`. When a creation provisioner reports an error, Terraform records the
+instance as tainted so the next plan replaces it. File provisioners upload file
 contents, files, and directories over SSH or WinRM. Provisioner expressions resolve
 `self` from the saved applied or prior resource value. SSH connections support signed
 user certificates, prioritized agent identities, and Terraform's private-key, password,

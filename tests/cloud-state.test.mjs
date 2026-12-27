@@ -331,6 +331,21 @@ test('S3 resolves configured KMS and ACL settings and handles empty workspace pa
   assert.equal(calls.length, 1);
 });
 
+test('S3 workspace listing rejects missing and repeated continuation tokens and closes clients', async (t) => {
+  let tokens;
+  let requests = 0;
+  const destroy = t.mock.method(S3Client.prototype, 'destroy');
+  t.mock.method(S3Client.prototype, 'send', async () => {
+    requests += 1;
+    return tokens.length ? { IsTruncated: true, NextContinuationToken: tokens.shift() } : {};
+  });
+  for (tokens of [[undefined], ['a', 'b', 'a']]) {
+    await assert.rejects(listS3Workspaces({ bucket: 'bucket', key: 'state', region: 'us-east-1' }), /continuation token/);
+  }
+  assert.equal(requests, 4);
+  assert.equal(destroy.mock.callCount(), 2);
+});
+
 test('S3 reports both release failures and propagates non-missing lock reads', async () => {
   const dualFailure = s3Fixture();
   const release = await acquireS3StateLock(dualFailure.location, 'plan');

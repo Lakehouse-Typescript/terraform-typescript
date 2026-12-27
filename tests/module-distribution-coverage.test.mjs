@@ -137,6 +137,22 @@ test('rejects invalid Git module options before starting Git', async (t) => {
     /remote package source is required/);
 });
 
+test('module metadata discards unused response bodies without masking status errors', async (t) => {
+  const directory = fixture(t);
+  const canceled = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { pathname } = new URL(url);
+    const body = new ReadableStream({ cancel() { canceled.push(pathname); throw new Error('cleanup failed'); } });
+    if (pathname === '/start') return new Response(body, { headers: { 'x-terraform-get': '/package.zip' } });
+    return new Response(body, { status: 503 });
+  });
+  const destination = join(directory, 'metadata');
+  mkdirSync(destination);
+  await assert.rejects(downloadBundlePackage('https://packages.example.test/start', destination, directory, directory),
+    /HTTP 503/);
+  assert.deepEqual(canceled, ['/start', '/package.zip']);
+});
+
 test('downloads HTTP archives after a redirect and interprets metadata entities', async (t) => {
   const directory = fixture(t);
   const requests = [];

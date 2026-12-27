@@ -283,22 +283,33 @@ export async function listS3Workspaces(options: S3BackendOptions): Promise<Set<s
   const root = `${(options.workspaceKeyPrefix ?? 'env:').replace(/^\/+|\/+$/g, '')}/`;
   const suffix = `/${required(options.key, 'key')}`;
   const names = new Set<string>();
+  const tokens = new Set<string>();
+  const client = s3Client(location);
   let continuationToken: string | undefined;
-  do {
-    const response = await s3Client(location).send(new ListObjectsV2Command({
-      Bucket: location.bucket,
-      Prefix: root,
-      ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
-    }));
-    for (const item of response.Contents ?? []) {
-      const key = item.Key;
-      if (!key?.startsWith(root) || !key.endsWith(suffix)) continue;
-      const name = key.slice(root.length, -suffix.length);
-      if (name && !name.includes('/')) names.add(name);
+  try {
+    for (;;) {
+      const response = await client.send(new ListObjectsV2Command({
+        Bucket: location.bucket,
+        Prefix: root,
+        ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+      }));
+      for (const item of response.Contents ?? []) {
+        const key = item.Key;
+        if (!key?.startsWith(root) || !key.endsWith(suffix)) continue;
+        const name = key.slice(root.length, -suffix.length);
+        if (name && !name.includes('/')) names.add(name);
+      }
+      if (!response.IsTruncated) return names;
+      continuationToken = response.NextContinuationToken;
+      if (!continuationToken || tokens.has(continuationToken)) {
+        throw new Error('S3 workspace listing returned a missing or repeated continuation token.');
+      }
+      tokens.add(continuationToken);
     }
-    continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
-  } while (continuationToken);
-  return names;
+  } finally {
+    client.destroy();
+    if (location.dynamodbClient) dynamodbClient(location).destroy();
+  }
 }
 
 export async function deleteS3State(location: S3StateLocation): Promise<void> {
