@@ -140,7 +140,7 @@ export async function acquireAzureStateLock(
   location: AzureStateLocation,
   operation: string,
   timeoutMs = 0,
-): Promise<() => Promise<void>> {
+): Promise<(() => Promise<void>) & AsyncDisposable> {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('State lock timeout must be a non-negative duration.');
   const blob = await stateBlob(location);
   await ensureStateBlob(blob);
@@ -179,7 +179,7 @@ export async function acquireAzureStateLock(
     }
     throw error;
   }
-  return async () => {
+  const release = async () => {
     const current = await readLockInfo(location);
     if (!current) throw new Error(`Azure state lock metadata is missing at ${location.displayName}.`);
     if (current.ID !== location.leaseId) throw new Error(`Azure state lock ID ${JSON.stringify(location.leaseId)} no longer matches the lock metadata.`);
@@ -187,6 +187,12 @@ export async function acquireAzureStateLock(
     await lease!.releaseLease();
     delete location.leaseId;
   };
+  let releasing: Promise<void> | undefined;
+  const unlock = () => releasing ??= release().catch((error) => {
+    releasing = undefined;
+    throw error;
+  });
+  return Object.assign(unlock, { [Symbol.asyncDispose]: unlock });
 }
 
 export async function forceUnlockAzureState(location: AzureStateLocation, lockId: string): Promise<void> {

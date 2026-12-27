@@ -81,6 +81,13 @@ while cancellation rejects with the signal reason. Only the successful
 caller receives the release function. After acquisition, that caller keeps
 ownership until release, even if its waiting signal expires.
 
+## Release a state lock
+
+Both `acquireLocalStateLock` and `acquireAzureStateLock` return callable
+release handles. In TypeScript, `await using lock = await acquireLocalStateLock(path)`
+releases the lock on scope exit. Calling `await lock()` early shares that
+release operation with the scope cleanup.
+
 ## Development
 
 ```sh

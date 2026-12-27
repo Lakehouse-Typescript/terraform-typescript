@@ -45,3 +45,17 @@ test('plan and apply respect state locks and lock flags', async (t) => {
   }
   run(['plan', '-lock-timeout', '1m30s'], 0);
 });
+
+test('manual release and scope exit share one unlock operation', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'terraform-lock-dispose-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'terraform.tfstate');
+  const release = await acquireLocalStateLock(path);
+  const pending = release[Symbol.asyncDispose]();
+  assert.equal(release(), pending);
+  await pending;
+  const next = await acquireLocalStateLock(path);
+  await release[Symbol.asyncDispose]();
+  await assert.rejects(acquireLocalStateLock(path), /locked by another operation/);
+  await next();
+});

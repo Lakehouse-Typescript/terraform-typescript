@@ -395,7 +395,7 @@ export async function forceUnlockLocalState(filename: string, id: string): Promi
 export async function acquireLocalStateLock(
   filename: string,
   options: LocalStateLockOptions = {},
-): Promise<() => Promise<void>> {
+): Promise<(() => Promise<void>) & AsyncDisposable> {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('Expected lock options with timeoutMs, operation and signal.');
   }
@@ -467,10 +467,11 @@ export async function acquireLocalStateLock(
 
   // Two concurrent checks of the same ID could otherwise unlink a later owner.
   let releasing: Promise<void> | undefined;
-  return () => releasing ??= release().catch((error) => {
+  const unlock = () => releasing ??= release().catch((error) => {
     releasing = undefined;
     throw error;
   });
+  return Object.assign(unlock, { [Symbol.asyncDispose]: unlock });
 }
 
 function findBackend(configuration: ConfigurationLoadResult):
