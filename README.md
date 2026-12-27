@@ -97,6 +97,17 @@ npm run typecheck
 npm test
 ```
 
+### Check operation parallelism
+
+On Linux or macOS, the local provider fixture records the peak number of
+active operations at parallelism 1 and 2. It checks parent-first creation,
+child-first destruction and saved state after a partial apply.
+
+```sh
+npm run build
+node --test tests/parallelism.test.mjs
+```
+
 ## Specification sources
 
 - [HCL syntax-agnostic information model](https://github.com/hashicorp/hcl/blob/main/spec.md)
