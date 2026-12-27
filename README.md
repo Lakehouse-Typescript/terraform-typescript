@@ -36,9 +36,14 @@ npx terraform validate
 npx terraform plan
 ```
 
-The plan shows one `terraform_data.message` resource to create. The built-in
-resource keeps this example local. Use `npx terraform apply` to save the
-result to the local state file.
+Look for `Plan: 1 to add, 0 to change, 0 to destroy.` The built-in
+`terraform_data.message` resource keeps the example local. The output is
+`(known after apply)` because the resource supplies it when created.
+
+To save the result in local state, run `npx terraform apply` and confirm the
+plan. Then run `npx terraform output -raw message` to print
+`Hello from Terraform`. Run `npx terraform plan` again to check that the
+configuration matches the saved state.
 
 ## Guides
 
