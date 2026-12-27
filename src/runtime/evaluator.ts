@@ -3713,3 +3713,6 @@ function jsonToTerraformValue(value: JsonValue): TerraformValue {
   }
 }
 
+export function isEvaluationError(error: unknown): error is EvaluationError {
+  return error instanceof EvaluationError;
+}

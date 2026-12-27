@@ -88,6 +88,13 @@ release handles. In TypeScript, `await using lock = await acquireLocalStateLock(
 releases the lock on scope exit. Calling `await lock()` early shares that
 release operation with the scope cleanup.
 
+## Narrow caught errors
+
+Import `isEvaluationError` from `terraform-typescript` or
+`terraform-typescript/errors`. `isEvaluationError(error)` narrows a caught
+value to `EvaluationError`. Use `error.range` to report the expression
+location when available.
+
 ## Development
 
 ```sh

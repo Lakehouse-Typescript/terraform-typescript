@@ -6,3 +6,4 @@ export * from './state/local-backend.js';
 export * from './state/azure-backend.js';
 export * from './state/statefile.js';
 export * from './version.js';
+export { isEvaluationError } from './runtime/evaluator.js';
