@@ -2,7 +2,7 @@
 
 Parse Terraform configuration, validate resources and preview infrastructure changes in Node.js. The implementation targets HCL 2 and Terraform CLI 1.17.3.
 
-Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 

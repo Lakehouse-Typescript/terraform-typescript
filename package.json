@@ -14,7 +14,7 @@
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/terraform-typescript.git"
   },
-  "homepage": "https://github.com/Lakehouse-Typescript/terraform-typescript",
+  "homepage": "https://github.com/Lakehouse-Typescript/terraform-typescript#readme",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/terraform-typescript/issues"
   },
@@ -55,6 +55,7 @@
     "third_party/openpgpjs",
     "!third_party/openpgpjs/openpgp.min.mjs.gz",
     "README.md",
+    "FEATURES.md",
     "THIRD_PARTY_NOTICES.md",
     "LICENSE-HCL",
     "LICENSE-CTY",
