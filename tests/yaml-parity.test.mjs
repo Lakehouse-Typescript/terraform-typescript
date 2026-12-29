@@ -26,6 +26,12 @@ const cases = [
   ['!!seq [a, b]', '["a","b"]'],
   ['x: {<<: {a: 1}, a: 2}', '{"x":{"a":2}}'],
   ['x: {a: 2, <<: {a: 1}}', '{"x":{"a":1}}'],
+  ['base: &d {track: "007"}\nservice: {"<<": *d}', '{"base":{"track":"007"},"service":{"track":"007"}}'],
+  ["x: {'<<': {a: 1}}", '{"x":{"a":1}}'],
+  ['x: {!!str <<: {a: 1}}', '{"x":{"<<":{"a":1}}}'],
+  ['[&v 9007199254740993, *v, &v false, *v, &v null, *v]', '[9007199254740993,9007199254740993,false,false,null,null]'],
+  ['a: &k {before: &k 2}\nafter: *k', '{"a":{"before":2},"after":{"before":2}}'],
+  ['a: &k 1\nentry: {&k key: app}\nafter: *k', '{"a":1,"entry":{"key":"app"},"after":1}'],
   ['value: <<', '{"value":"<<"}'],
   ['|-\n  one\u2028  two\n  end\n', '"one\u2028two\\nend"'],
 ];
@@ -35,6 +41,8 @@ const invalid = [
   '!!timestamp hello', '!!map foo', '!!seq foo', '!!merge <<',
   '!!binary not-base64', 'x: {<<: [{a: 1}, {b: 2}]}',
   '---\na: 1\n---\nb: 2',
+  'x: {"<<": "bad"}', '&key app: retail\nname: *key', '[*missing, &missing 1]',
+  'a: &k {b: &k 1, c: *k}', 'a: &k 1\nb: &k [*k]',
 ];
 
 test('decodes YAML scalar tags and mappings using Terraform rules', () => {

@@ -14,6 +14,11 @@ and JSON `.tf.json` files decode into the same source-located configuration tree
 JSON reader preserves property order, duplicate properties, exact numeric text, and
 source ranges while decoding expressions and block labels.
 
+`yamldecode` resolves anchors in document order and shares decoded values across
+aliases. For Helm values, `defaults: &d {track: "007"}` followed by
+`service: {"<<": *d, port: 8080}` gives the service a string tracking label and a
+numeric port. Use an explicit `!!str <<` key to keep the literal field name.
+
 Quoted templates support nested expressions, loop variables, whitespace trimming, and
 Unicode escapes. Their references participate in dependency ordering and plan JSON
 output.

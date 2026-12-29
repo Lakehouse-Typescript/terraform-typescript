@@ -157,8 +157,11 @@ if (process.exitCode === 1) {
     '  -h, --help      Show this help',
     '  --version       Print the version',
     '',
+    'Example:',
+    `  ${cliName} fmt -check`,
+    '',
   ].join('\n'));
 } else {
-  process.stderr.write(`Unknown command: ${command}\nRun ${cliName} help for available commands.\n`);
+  process.stderr.write(`Unknown command: ${command}\nRun ${cliName} --help for available commands.\n`);
   process.exitCode = 1;
 }

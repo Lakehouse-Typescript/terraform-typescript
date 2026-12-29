@@ -1,3 +1,4 @@
+import type { LocalPlanOptions, LocalPlanResult } from '../plan.js';
 import { TERRAFORM_CORE_VERSION } from '../version.js';
 import { lstat, open, readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
@@ -680,10 +681,56 @@ async function finishRemoteHcpApply(context: HcpRemoteWorkspace, run: HcpRemoteR
   return 0;
 }
 
-async function createPlan(options: CommandOptions, destroy: boolean): Promise<ExecutionPlan | undefined> {
+export async function planLocalConfiguration(directory: string, settings: LocalPlanOptions): Promise<LocalPlanResult> {
+  const diagnostics: Diagnostic[] = [];
+  const lockTimeoutMs = settings.lockTimeoutMs ?? 0;
+  if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 0) {
+    return { ok: false, diagnostics: [{ severity: 'error', summary: 'lockTimeoutMs must be a non-negative integer.' }] };
+  }
+  try {
+    const options: CommandOptions = {
+      directory, input: false, autoApprove: false, jsonUi: false, detailedExitCode: false,
+      compactWarnings: false, parallelism: 10, destroy: false, refreshOnly: false,
+      refresh: settings.refresh ?? true, minimalRefresh: false, lock: true, lockTimeoutMs,
+      ...(settings.statePath === undefined ? {} : { statePath: settings.statePath }),
+      targets: [], forceReplaceAddresses: [], positional: [],
+      variableArguments: Array.from(settings.variables ?? [], ([name, value]) => ({ kind: 'assignment', name, value })),
+    };
+    const plan = await createPlan(options, false, {
+      localOnly: true, report: (items) => diagnostics.push(...items),
+    });
+    if (!plan) return { ok: false, diagnostics };
+    diagnostics.push(...(plan.condition_diagnostics ?? []), ...(plan.check_diagnostics ?? []));
+    return {
+      ok: true, diagnostics,
+      plan: {
+        workspace: plan.workspace, changed: plan.changed, outputsChanged: plan.outputs_changed,
+        moves: (plan.moved_addresses ?? []).map(({ from, to }) => ({ from, to })),
+        changes: plan.changes.map(({ address, action, imported }) => ({
+          address, action, ...(imported === undefined ? {} : { imported }),
+        })),
+      },
+    };
+  } catch (error) {
+    if (error instanceof PlanningError) diagnostics.push(...(error.diagnostics ?? []));
+    diagnostics.push(planUiErrorDiagnostic(error));
+    return { ok: false, diagnostics };
+  }
+}
+
+interface PlanEnvironment {
+  readonly localOnly: boolean;
+  readonly report: (diagnostics: readonly Diagnostic[]) => void;
+}
+
+async function createPlan(
+  options: CommandOptions,
+  destroy: boolean,
+  environment: PlanEnvironment = { localOnly: false, report: (items) => printDiagnostics(items, options.jsonUi) },
+): Promise<ExecutionPlan | undefined> {
   let release: (() => Promise<void>) | undefined;
   try {
-    const plan = await withTerraformPlanEvaluation(() => createPlanInPlanningContext(options, destroy, async (location) => {
+    const plan = await withTerraformPlanEvaluation(() => createPlanInPlanningContext(options, destroy, environment, async (location) => {
       if (options.lock) release = await acquireStateLocationLock(location, options.lockTimeoutMs, 'plan');
     }));
     return plan && options.statePath && isAbsolute(plan.state_file) ? { ...plan, legacy_state_path: true as const } : plan;
@@ -795,11 +842,12 @@ function testCommandOptions(
 async function createPlanInPlanningContext(
   options: CommandOptions,
   destroy: boolean,
+  environment: PlanEnvironment,
   prepareLocation: (location: LocalStateLocation) => Promise<void>,
 ): Promise<ExecutionPlan | undefined> {
   const loadedConfiguration = await loadConfiguration(options.testModule?.directory ?? options.directory, { checkCoreVersion: true });
   if (loadedConfiguration.diagnostics.length) {
-    printDiagnostics(loadedConfiguration.diagnostics, options.jsonUi);
+    environment.report(loadedConfiguration.diagnostics);
     return undefined;
   }
   let configuration = withTestProviderConfiguration(
@@ -820,11 +868,14 @@ async function createPlanInPlanningContext(
   const workspace = await currentWorkspace(options.directory);
   const configured = options.stateLocationOverride ?? localStateLocation(options.directory, configuration, workspace);
   const { input: location } = await legacyStateLocations(configured, options.directory, options);
+  if (environment.localOnly && !isLocalStateLocation(location)) {
+    throw new PlanningError('planLocal requires a local state backend.');
+  }
   if (location.hcp) await assertHcpLocalExecution(location.hcp);
   await prepareLocation(location);
   const stateResult = await readStateLocation(location);
   if (stateResult.diagnostics.length || !stateResult.state) {
-    printDiagnostics(stateResult.diagnostics, options.jsonUi);
+    environment.report(stateResult.diagnostics);
     return undefined;
   }
   const impliedMoves = applyImpliedCountMoves(configuration, stateResult.state);

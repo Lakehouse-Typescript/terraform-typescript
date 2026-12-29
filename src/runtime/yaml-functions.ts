@@ -1,4 +1,4 @@
-import { isAlias, isMap, isScalar, isSeq, parseAllDocuments, Scalar, type Document, type Node } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parseAllDocuments, Scalar, type Node } from 'yaml';
 import { numberToString, parseTerraformNumber } from './number.js';
 import {
   booleanValue,
@@ -51,7 +51,7 @@ export function decodeTerraformYaml(source: string): TerraformValue {
   if (syntaxError) throw new Error(syntaxError.message);
   if (document.contents === null) return nullValue();
 
-  return convertYamlNode(document.contents, document, new Set(), new Map(), source);
+  return convertYamlNode(document.contents, new Map(), source);
 }
 
 export function encodeTerraformYaml(value: TerraformValue): string {
@@ -131,47 +131,39 @@ export function encodeTerraformYaml(value: TerraformValue): string {
   return chunks.join('');
 }
 
-function convertYamlNode(
-  node: Node,
-  document: Document,
-  active: Set<Node>,
-  converted: Map<Node, TerraformValue>,
-  source: string,
-): TerraformValue {
+// A null entry marks an unfinished anchor. A YAML null is itself a TerraformValue.
+type Anchors = Map<string, TerraformValue | null>;
+
+function convertYamlNode(node: Node, anchors: Anchors, source: string): TerraformValue {
   if (isAlias(node)) {
-    const target = node.resolve(document);
-    if (!target) throw new Error(`reference to undefined anchor ${JSON.stringify(node.source)}`);
-    if (active.has(target)) {
+    const target = anchors.get(node.source);
+    if (target === undefined) throw new Error(`reference to undefined anchor ${JSON.stringify(node.source)}`);
+    if (target === null) {
       throw new Error(`cannot refer to anchor ${JSON.stringify(node.source)} from inside its own definition`);
     }
-    return convertYamlNode(target, document, active, converted, source);
+    return target;
   }
-  const previous = converted.get(node);
-  if (previous) return previous;
-  if (active.has(node)) throw new Error('cannot decode a cyclic YAML structure');
 
-  active.add(node);
-  try {
-    let result: TerraformValue;
-    if (isScalar(node)) result = convertYamlScalar(node, source);
-    else if (isSeq(node)) {
-      if (node.tag && node.tag !== yamlTags.seq) throw new Error(`can't interpret sequence as ${node.tag}`);
-      result = tupleValue(node.items.map((item) => convertYamlNode(item as Node, document, active, converted, source)));
-    }
-    else if (isMap(node)) result = convertYamlMap(node, document, active, converted, source);
-    else throw new Error('unsupported YAML node');
-    converted.set(node, result);
-    return result;
-  } finally {
-    active.delete(node);
+  // Resolve in document order. Terraform keeps an outer definition active
+  // through its entire body, even when a child reuses the same anchor name.
+  const anchor = node.anchor;
+  const publish = anchor && anchors.get(anchor) !== null;
+  if (publish) anchors.set(anchor, null);
+  let result: TerraformValue;
+  if (isScalar(node)) result = convertYamlScalar(node, source);
+  else if (isSeq(node)) {
+    if (node.tag && node.tag !== yamlTags.seq) throw new Error(`can't interpret sequence as ${node.tag}`);
+    result = tupleValue(node.items.map((item) => convertYamlNode(item as Node, anchors, source)));
   }
+  else if (isMap(node)) result = convertYamlMap(node, anchors, source);
+  else throw new Error('unsupported YAML node');
+  if (publish) anchors.set(anchor, result);
+  return result;
 }
 
 function convertYamlMap(
   node: import('yaml').YAMLMap,
-  document: Document,
-  active: Set<Node>,
-  converted: Map<Node, TerraformValue>,
+  anchors: Anchors,
   source: string,
 ): TerraformValue {
   if (node.tag && node.tag !== yamlTags.map) throw new Error(`can't interpret mapping as ${node.tag}`);
@@ -180,14 +172,14 @@ function convertYamlMap(
     const keyNode = pair.key;
     const valueNode = pair.value;
     if (isYamlMergeKey(keyNode)) {
-      mergeYamlMap(entries, valueNode ? convertYamlNode(valueNode as Node, document, active, converted, source) : nullValue());
+      mergeYamlMap(entries, valueNode ? convertYamlNode(valueNode as Node, anchors, source) : nullValue());
       continue;
     }
     if (!isScalar(keyNode)) throw new Error('only strings are allowed as mapping keys');
     const keyValue = convertYamlScalar(keyNode, source);
     if (keyValue.state === 'null') throw new Error('mapping key cannot be null');
     const key = terraformYamlKey(keyValue);
-    entries.set(key, valueNode ? convertYamlNode(valueNode as Node, document, active, converted, source) : nullValue());
+    entries.set(key, valueNode ? convertYamlNode(valueNode as Node, anchors, source) : nullValue());
   }
   return objectValue(entries);
 }
@@ -323,7 +315,6 @@ function hasYamlScalarHint(value: string): boolean {
 
 function isYamlMergeKey(node: unknown): node is import('yaml').Scalar {
   return isScalar(node)
-    && node.type === Scalar.PLAIN
     && node.source === '<<'
     && node.tag === undefined;
 }

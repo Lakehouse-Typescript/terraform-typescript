@@ -1,18 +1,18 @@
-# Terraform TypeScript — HCL parsing and infrastructure planning
+# Terraform TypeScript
 
-Parse Terraform configuration, validate resources and preview infrastructure changes in Node.js. The implementation targets HCL 2 and Terraform CLI 1.17.3.
+Preview what a Terraform configuration will create or change. Parse HCL 2 files, validate resources and review the plan from TypeScript or the command line in Node.js. The compatibility target is Terraform CLI 1.17.3.
 
 Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
-Install the package in a new directory. The built-in `terraform_data` resource runs locally.
+Start in a new directory. The built-in `terraform_data` resource lets you try the full plan and apply cycle locally.
 
 ```sh
 npm install terraform-typescript
 ```
 
-Save this as `main.tf` alongside `package.json`.
+Save this as `main.tf` beside `package.json`. The resource stores a message, and the output makes it available from the CLI.
 
 ```hcl
 resource "terraform_data" "message" {
@@ -32,9 +32,16 @@ npx terraform validate
 npx terraform plan
 ```
 
-Look for `Plan: 1 to add, 0 to change, 0 to destroy.` The message becomes available when the resource is created.
+The plan reads `Plan: 1 to add, 0 to change, 0 to destroy.`
 
-To save it in local state, run `npx terraform apply` and confirm the plan. Run `npx terraform output -raw message` to print `Hello from Terraform`. A second plan shows the resource is up to date.
+To create the resource, run `npx terraform apply` and confirm the plan. Then read the saved message and check the plan again.
+
+```sh
+npx terraform output -raw message
+npx terraform plan
+```
+
+The saved output is `Hello from Terraform`. Because the configuration now matches the local state, the second plan shows the resource is up to date.
 
 ## Guides
 
