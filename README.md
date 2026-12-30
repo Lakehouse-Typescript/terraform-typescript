@@ -2,7 +2,7 @@
 
 Preview what a Terraform configuration will create or change. Parse HCL 2 files, validate resources and review the plan from TypeScript or the command line in Node.js. The compatibility target is Terraform CLI 1.17.3.
 
-Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -42,6 +42,12 @@ npx terraform plan
 ```
 
 The saved output is `Hello from Terraform`. Because the configuration now matches the local state, the second plan shows the resource is up to date.
+
+## Command line
+
+Use `npx terraform --help` for options and `npx terraform --version` to check the installed version.
+
+Run `npx terraform fmt -check` to see which files need formatting. Use `validate` for the configuration and `plan` to review proposed changes before applying them.
 
 ## Guides
 
