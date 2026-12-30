@@ -62,7 +62,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "lint": "npm run lint:errors",
+    "lint": "node scripts/lint.mjs && npm run lint:errors",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix",
     "lint:errors": "node scripts/check-error-contracts.mjs",
     "postinstall": "node scripts/patch-ssh2-host-certificates.mjs",
     "prepack": "npm run build",
@@ -96,6 +98,7 @@
     "google-auth-library": ">=11.4.0",
     "oci-common": ">=2.150.0",
     "oci-objectstorage": ">=2.150.0",
+    "oxlint": ">=1.95.0",
     "tablestore": ">=5.6.6",
     "tencentcloud-sdk-nodejs-sts": ">=4.1.100",
     "tencentcloud-sdk-nodejs-tag": ">=4.1.244",
