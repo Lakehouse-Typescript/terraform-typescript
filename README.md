@@ -2,7 +2,7 @@
 
 Preview what a Terraform configuration will create or change. Parse HCL 2 files, validate resources and review the plan from TypeScript or the command line in Node.js. The compatibility target is Terraform CLI 1.17.3.
 
-Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/terraform-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/terraform-typescript/blob/main/FEATURES.md) · [State management and development](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -48,6 +48,18 @@ The saved output is `Hello from Terraform`. Because the configuration now matche
 Use `npx terraform --help` for options and `npx terraform --version` to check the installed version.
 
 Run `npx terraform fmt -check` to see which files need formatting. Use `validate` for the configuration and `plan` to review proposed changes before applying them.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `terraform` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/terraform" --version
+```
 
 ## Guides
 
