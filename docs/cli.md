@@ -163,7 +163,7 @@ node dist/cli.js apply -state=source.tfstate -state-out=next.tfstate plan
 ```
 
 Use `plan -generate-config-out=generated.tf` to generate resource configuration for root
-import blocks that have no resource configuration yet. The destination must be a new
+import blocks awaiting resource configuration. The destination must be a new
 file. Review the generated HCL before applying, and provide values for sensitive or
 write-only attributes as needed. Imports into modules or indexed resource instances use
 their existing resource configuration.

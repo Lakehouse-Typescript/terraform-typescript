@@ -425,7 +425,7 @@ provider advertises Protocol v5 or v6 `MoveResourceState` support, cross-type
 managed-resource moves use the provider's state conversion and save the converted
 snapshot before apply operations run. The built-in `terraform_data` resource can also
 receive state from `hashicorp/null` resources. Adding or removing `count` preserves the
-first instance when no explicit move overrides it.
+first instance by default. An explicit move takes precedence.
 
 Root and child-module `removed` blocks support resource, data-source, and module address
 selection. Setting `lifecycle.destroy = false` records a state-only forget action, while
