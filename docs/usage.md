@@ -1,6 +1,6 @@
 # Terraform TypeScript — State management and development
 
-[Project and setup](../README.md)
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
 
 ## Bound a local state lock wait
 

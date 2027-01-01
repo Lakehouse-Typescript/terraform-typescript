@@ -155,7 +155,7 @@ if (process.exitCode === 1) {
     '',
     'Global options:',
     '  -h, --help      Show this help',
-    '  --version       Print the version',
+    '  --version       Print the installed version',
     '',
     'Example:',
     `  ${cliName} fmt -check`,

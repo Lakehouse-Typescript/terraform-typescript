@@ -6,7 +6,7 @@ Node.js 22.19+ · [`terraform-typescript` on npm](https://www.npmjs.com/package/
 
 ## Quick start
 
-Start in a new directory. The built-in `terraform_data` resource lets you try the full plan and apply cycle locally.
+Store a message with `terraform_data`, apply the plan and run it again to verify the saved state. Start in a new directory.
 
 ```sh
 npm install terraform-typescript
@@ -45,13 +45,24 @@ The saved output is `Hello from Terraform`. Because the configuration now matche
 
 ## Command line
 
-Use `npx terraform --help` for options and `npx terraform --version` to check the installed version.
+Run `npx terraform --help` to see available options. Run `npx terraform --version` to check the installed version.
 
 Run `npx terraform fmt -check` to see which files need formatting. Use `validate` for the configuration and `plan` to review proposed changes before applying them.
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `terraform` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `terraform`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `terraform` from that project.
 
 ```sh
 npm install

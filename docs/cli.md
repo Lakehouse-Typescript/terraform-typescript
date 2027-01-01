@@ -1,5 +1,7 @@
 # Command line
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 On this page
 
 - [Build and verify](#build-and-verify)

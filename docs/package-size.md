@@ -1,5 +1,7 @@
 # Package size
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 The published package includes the compiled CLI and the dependencies used by
 its core workflows. Cloud backend SDKs are installed alongside the project
 when those backends are used. See [State backend SDKs](backend-sdks.md) for the

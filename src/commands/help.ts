@@ -107,7 +107,7 @@ const commands: Readonly<Record<string, CommandHelp>> = {
     ['-dry-run', 'List matching bindings without changing state.'], ['-backup=PATH', 'Select a state backup path.'], ...locking,
   ] },
   'state mv': { arguments: 'SOURCE DESTINATION', description: 'Move resource bindings in state.', options: [
-    ['-dry-run', 'Show the move without changing state.'], ['-backup=PATH', 'Select a state backup path.'], ...locking,
+    ['-dry-run', 'Preview the move and keep the current state.'], ['-backup=PATH', 'Select a state backup path.'], ...locking,
   ] },
   'state replace-provider': { arguments: 'FROM TO', description: 'Replace a provider source in state.', options: [
     ['-auto-approve', 'Approve the change automatically.'], ['-state=PATH', 'Select a state file.'],

@@ -1,5 +1,7 @@
 # Module and provider installation
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 The `init` command installs nested local, registry, Git, and HTTP-distributed modules
 recursively, records the installed module tree in `.terraform/modules/modules.json`, and
 gathers provider requirements from the loaded module tree.
