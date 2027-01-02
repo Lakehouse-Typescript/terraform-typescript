@@ -1,4 +1,4 @@
-# Terraform TypeScript
+# Terraform TypeScript - Parse HCL and plan infrastructure changes
 
 Preview what a Terraform configuration will create or change. Parse HCL 2 files, validate resources and review the plan from TypeScript or the command line in Node.js. The compatibility target is Terraform CLI 1.17.3.
 
